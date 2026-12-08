@@ -15,8 +15,10 @@ local function decode(raw)
   return encoded[stripped] or raw
 end
 
-local dirs, hotkeys, urls, tasks, timers = {}, {}, {}, {}, {}
-local modal_instance, webview_instance, watcher_cb
+local dirs, hotkeys, urls, tasks, timers, repeating_timers = {}, {}, {}, {}, {}, {}
+local modal_instance, webview_instance, watcher_cb, click_tap_cb, app_watcher_cb
+local fake_now = 1000
+local mouse_pos = { x = 10, y = 10 }
 local originalShutdown = function() end
 
 local screen = {
@@ -32,7 +34,32 @@ hs = {
   },
   screen = { primaryScreen = function() return screen end, mainScreen = function() return screen end },
   window = { focusedWindow = function() return { screen = function() return screen end } end },
-  mouse = { getCurrentScreen = function() return screen end },
+  mouse = {
+    getCurrentScreen = function() return screen end,
+    absolutePosition = function() return mouse_pos end,
+  },
+  eventtap = {
+    event = { types = { leftMouseDown = 1, rightMouseDown = 3 } },
+    new = function(_, fn)
+      click_tap_cb = fn
+      local tap = { running = false }
+      function tap:start() self.running = true; return self end
+      function tap:stop() self.running = false end
+      return tap
+    end,
+  },
+  application = {
+    watcher = {
+      activated = 5,
+      new = function(fn)
+        app_watcher_cb = fn
+        local w = { running = false }
+        function w:start() self.running = true; return self end
+        function w:stop() self.running = false end
+        return w
+      end,
+    },
+  },
   alert = { show = function() end },
   printf = function() end,
   drawing = { windowLevels = { floating = 3 } },
@@ -70,10 +97,17 @@ hs = {
     end,
   },
   timer = {
+    secondsSinceEpoch = function() return fake_now end,
     doAfter = function(delay, fn)
       local t = { delay = delay, fn = fn, stopped = false }
       function t:stop() self.stopped = true end
       timers[#timers + 1] = t
+      return t
+    end,
+    doEvery = function(interval, fn)
+      local t = { interval = interval, fn = fn, stopped = false }
+      function t:stop() self.stopped = true end
+      repeating_timers[#repeating_timers + 1] = t
       return t
     end,
   },
@@ -199,13 +233,41 @@ modal_instance.bindings["e"]()
 st = preview.status()
 assert(st.expanded == false and webview_instance:frame().w == 430 and webview_instance:frame().h == 290)
 
--- Pressing 'y' copies plain_text to clipboard; clicking URL/path links routes properly.
+-- Pressing 'y' copies plain_text to clipboard; clicking URL/path links routes properly and releases modal.
 modal_instance.bindings["y"]()
 assert(urls.copied == "plain-2")
 webview_instance.ucc.cb({ body = { action = "open-url", url = "https://example.com/report" } })
 assert(urls.lastOpened == "https://example.com/report")
+assert(modal_instance.entered == false and preview.status().interactive == false)
+
+-- Re-enter interactive mode; clicking outside the card or switching apps immediately releases keyboard modal.
+hotkeys["u"]()
+assert(modal_instance.entered == true)
+click_tap_cb({ location = function() return { x = 10, y = 10 } end })
+assert(modal_instance.entered == false and preview.status().interactive == false)
+
+hotkeys["u"]()
+assert(modal_instance.entered == true)
+app_watcher_cb("Ghostty", hs.application.watcher.activated)
+assert(modal_instance.entered == false and preview.status().interactive == false)
+
+-- Hover pauses countdown; if mouseleave is lost, hover watchdog detects cursor outside card and resumes remaining seconds.
+fake_now = fake_now + 3
+mouse_pos = { x = webview_instance:frame().x + 20, y = webview_instance:frame().y + 20 }
+webview_instance.ucc.cb({ body = { action = "hover", inside = true } })
+assert(timers[#timers].stopped == true)
+assert(#repeating_timers >= 1 and repeating_timers[#repeating_timers].stopped == false)
+mouse_pos = { x = 10, y = 10 }
+repeating_timers[#repeating_timers].fn()
+assert(repeating_timers[#repeating_timers].stopped == true)
+assert(timers[#timers].stopped == false and timers[#timers].delay == 5)
+
+-- Re-enter interactive mode for path link and Mark Read tests.
+hotkeys["u"]()
 webview_instance.ucc.cb({ body = { action = "open-path", path = "artifacts/report.html" } })
 assert(tasks[#tasks].args[2] == "open-path" and tasks[#tasks].args[6] == "artifacts/report.html")
+assert(modal_instance.entered == false)
+hotkeys["u"]()
 
 -- Press 'r' (Mark Read) -> sends ack, switches cleanly to remaining unread item %1.
 modal_instance.bindings["r"]()

@@ -36,12 +36,18 @@ local state = {
   index = 1,
   remaining_ticks = 0,
   progress_seq = 0,
+  dwell_total = 0,
+  dwell_deadline = nil,
+  paused_remaining = nil,
   seen_ns = {},
   active_tasks = {},
   snapshot_job = nil,
   snapshot_queued = nil,
   debounce_timer = nil,
   autohide_timer = nil,
+  hover_watchdog = nil,
+  click_tap = nil,
+  app_watcher = nil,
   watcher = nil,
   hotkey = nil,
   modal = nil,
@@ -100,6 +106,17 @@ local HTML = [[<!doctype html>
   .badge.claude { background: #47362e; color: var(--peach); }
   .badge.antigravity { background: #4a4330; color: var(--yellow); }
   .age { flex: none; font-size: 9.5px; color: var(--muted); white-space: nowrap; }
+  .countdown {
+    flex: none; font-size: 9.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+    padding: 0 4px; border-radius: 4px; background: rgba(167, 192, 128, 0.16); color: var(--green);
+    white-space: nowrap;
+  }
+  .countdown.paused { background: rgba(219, 188, 127, 0.18); color: var(--yellow); }
+  .keys-badge {
+    flex: none; font-size: 9px; font-weight: 700; letter-spacing: 0.02em;
+    padding: 1px 5px; border-radius: 4px; background: var(--green); color: #1e2326;
+    white-space: nowrap;
+  }
   .nav { display: inline-flex; align-items: center; gap: 1px; flex: none; font-size: 10px; color: var(--text); font-weight: 600; }
   .nav[hidden], .progress-track[hidden], .footer[hidden], [hidden] { display: none !important; }
   .sub-row {
@@ -122,14 +139,13 @@ local HTML = [[<!doctype html>
   button.icon { padding: 1px 5px; border-color: transparent; background: transparent; color: var(--muted); }
   button.icon:hover { background: var(--btn); color: var(--text); }
   .progress-track {
-    height: 1.5px; margin: 0 -8px; background: transparent; overflow: hidden;
+    height: 2.5px; margin: 0 -8px; background: rgba(167, 192, 128, 0.14); overflow: hidden;
   }
   .progress-bar {
-    height: 100%; width: 100%; background: rgba(167, 192, 128, 0.55);
+    height: 100%; width: 100%; background: rgba(167, 192, 128, 0.85);
     transform-origin: left center;
   }
-  @keyframes dwell-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
-  #card:hover .progress-bar { animation-play-state: paused !important; }
+  .progress-bar.paused { background: rgba(219, 188, 127, 0.85); }
   #output {
     flex: 1; min-height: 0; margin: 0; padding: 6px 9px;
     overflow-y: auto; overflow-x: hidden;
@@ -167,6 +183,8 @@ local HTML = [[<!doctype html>
         <span id="counter"></span>
         <button type="button" class="icon" data-action="next" title="Next (])">›</button>
       </span>
+      <span id="keys-badge" class="keys-badge" hidden title="Keyboard mode active (click outside or press Esc to release)">KEYS</span>
+      <span id="countdown" class="countdown" hidden></span>
       <button type="button" data-action="hide" class="icon" title="Hide (keep unread badge)">×</button>
     </div>
     <div class="sub-row">
@@ -196,6 +214,8 @@ local HTML = [[<!doctype html>
   const copyBtn = document.getElementById("btn-copy");
   const expandBtn = document.getElementById("btn-expand");
   const ackBtn = document.getElementById("btn-ack");
+  const keysBadge = document.getElementById("keys-badge");
+  const countdownEl = document.getElementById("countdown");
   const progressTrack = document.getElementById("progress-track");
   const progressBar = document.getElementById("progress-bar");
   const outputEl = document.getElementById("output");
@@ -234,12 +254,35 @@ local HTML = [[<!doctype html>
 
   let lastHtml = "";
   let lastProgressSeq = -1;
+  let countdownTimer = null;
+  let countdownDeadline = 0;
+  let countdownTotal = 0;
+
+  const stopCountdownLoop = () => {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  };
+
+  const renderCountdownTick = () => {
+    if (!countdownDeadline || countdownTotal <= 0) return;
+    const remMs = Math.max(0, countdownDeadline - Date.now());
+    const remSec = Math.ceil(remMs / 1000);
+    countdownEl.textContent = remSec + "s";
+    const ratio = Math.max(0, Math.min(1, remMs / (countdownTotal * 1000)));
+    progressBar.style.transform = "scaleX(" + ratio.toFixed(4) + ")";
+    if (remMs <= 0) stopCountdownLoop();
+  };
+
   window.updateHud = (data) => {
     if (!data || !data.item) return;
     const item = data.item;
     const expanded = Boolean(data.expanded);
     const interactive = Boolean(data.interactive);
+    const paused = Boolean(data.paused);
     card.classList.toggle("interactive", interactive);
+    keysBadge.hidden = !interactive;
     dot.textContent = item.unread ? "✓" : "•";
     dot.classList.toggle("recent", !item.unread);
 
@@ -266,13 +309,31 @@ local HTML = [[<!doctype html>
     ackBtn.hidden = !item.unread;
     footerEl.hidden = !interactive;
 
-    const dwell = (!interactive && Number(data.dwell_seconds) > 0) ? Number(data.dwell_seconds) : 0;
-    progressTrack.hidden = dwell <= 0;
-    if (dwell > 0 && data.progress_seq !== lastProgressSeq) {
+    const dwellTotal = (!interactive && Number(data.dwell_total) > 0) ? Number(data.dwell_total) : 0;
+    const dwellRemaining = (!interactive && Number(data.dwell_remaining) > 0) ? Number(data.dwell_remaining) : 0;
+    const showTimer = !interactive && dwellTotal > 0;
+    progressTrack.hidden = !showTimer;
+    countdownEl.hidden = !showTimer;
+    progressBar.classList.toggle("paused", paused);
+    countdownEl.classList.toggle("paused", paused);
+    if (!showTimer) {
+      stopCountdownLoop();
+      countdownDeadline = 0;
+      countdownTotal = 0;
+    } else if (paused) {
+      stopCountdownLoop();
+      countdownTotal = dwellTotal;
+      const rem = Math.max(1, Math.ceil(dwellRemaining));
+      countdownEl.textContent = "⏸ " + rem + "s";
+      const ratio = Math.max(0, Math.min(1, dwellRemaining / dwellTotal));
+      progressBar.style.transform = "scaleX(" + ratio.toFixed(4) + ")";
+    } else if (data.progress_seq !== lastProgressSeq || !countdownTimer) {
       lastProgressSeq = data.progress_seq;
-      progressBar.style.animation = "none";
-      void progressBar.offsetWidth;
-      progressBar.style.animation = "dwell-shrink " + dwell + "s linear forwards";
+      countdownTotal = dwellTotal;
+      countdownDeadline = Date.now() + dwellRemaining * 1000;
+      stopCountdownLoop();
+      renderCountdownTick();
+      countdownTimer = setInterval(renderCountdownTick, 200);
     }
 
     const nextHtml = (expanded || interactive)
@@ -315,19 +376,93 @@ local function ensure_private_dirs()
   if not hs.fs.attributes(SERVERS_DIR) then hs.fs.mkdir(SERVERS_DIR) end
 end
 
+local function now_seconds()
+  if hs.timer and hs.timer.secondsSinceEpoch then
+    return hs.timer.secondsSinceEpoch()
+  end
+  return os.time()
+end
+
+local function point_in_rect(pt, rect)
+  if type(pt) ~= "table" or type(rect) ~= "table" then return false end
+  return pt.x >= rect.x and pt.x <= (rect.x + rect.w)
+    and pt.y >= rect.y and pt.y <= (rect.y + rect.h)
+end
+
 local function stop_autohide()
   if state.autohide_timer then
     state.autohide_timer:stop()
     state.autohide_timer = nil
   end
+  state.dwell_deadline = nil
 end
 
+local function stop_hover_watchdog()
+  if state.hover_watchdog then
+    state.hover_watchdog:stop()
+    state.hover_watchdog = nil
+  end
+end
+
+local function stop_modal_guards()
+  if state.click_tap then
+    state.click_tap:stop()
+    state.click_tap = nil
+  end
+  if state.app_watcher then
+    state.app_watcher:stop()
+    state.app_watcher = nil
+  end
+end
+
+local schedule_autohide, reset_dwell, push_view
+
 local function exit_modal()
+  stop_modal_guards()
   if state.modal and state.modal_active then
     state.modal:exit()
     state.modal_active = false
   end
   state.interactive = false
+end
+
+local function release_interactive()
+  if not state.interactive and not state.modal_active then return end
+  exit_modal()
+  if state.visible then
+    reset_dwell()
+    schedule_autohide()
+    push_view(false)
+  end
+end
+
+local function start_modal_guards()
+  stop_modal_guards()
+  if hs.eventtap and hs.eventtap.new and hs.eventtap.event and hs.eventtap.event.types then
+    local types = {
+      hs.eventtap.event.types.leftMouseDown,
+      hs.eventtap.event.types.rightMouseDown,
+    }
+    state.click_tap = hs.eventtap.new(types, function(ev)
+      if not state.modal_active then return false end
+      local loc = ev and ev.location and ev:location() or nil
+      local frame = state.webview and state.webview.frame and state.webview:frame() or nil
+      if loc and frame and not point_in_rect(loc, frame) then
+        release_interactive()
+      end
+      return false
+    end)
+    if state.click_tap then state.click_tap:start() end
+  end
+  if hs.application and hs.application.watcher and hs.application.watcher.new then
+    local activated = hs.application.watcher.activated
+    state.app_watcher = hs.application.watcher.new(function(_, event_type)
+      if event_type == activated and state.modal_active then
+        release_interactive()
+      end
+    end)
+    if state.app_watcher then state.app_watcher:start() end
+  end
 end
 
 local function enter_modal()
@@ -336,7 +471,10 @@ local function enter_modal()
     state.modal_active = true
   end
   state.interactive = true
+  state.paused_remaining = nil
   stop_autohide()
+  stop_hover_watchdog()
+  start_modal_guards()
 end
 
 local function active_screen()
@@ -375,7 +513,7 @@ local function current_item()
   return state.items[state.index]
 end
 
-local function push_view(reset_scroll)
+push_view = function(reset_scroll)
   local item = current_item()
   if not item or not state.webview then return end
   if state.webview.frame then
@@ -387,9 +525,17 @@ local function push_view(reset_scroll)
     or (state.rendered_expanded ~= state.expanded)
   state.rendered_key = item.key
   state.rendered_expanded = state.expanded
-  local dwell = 0
+  local dwell_total, dwell_remaining = 0, 0
   if not state.interactive and state.visible then
-    dwell = (#state.items > 1) and ROTATE_SECONDS or AUTOHIDE_SECONDS
+    local default_delay = (#state.items > 1) and ROTATE_SECONDS or AUTOHIDE_SECONDS
+    dwell_total = (state.dwell_total and state.dwell_total > 0) and state.dwell_total or default_delay
+    if state.hovered then
+      dwell_remaining = state.paused_remaining or dwell_total
+    elseif state.dwell_deadline then
+      dwell_remaining = math.max(0.2, state.dwell_deadline - now_seconds())
+    else
+      dwell_remaining = dwell_total
+    end
   end
   local payload = {
     item = item,
@@ -397,14 +543,18 @@ local function push_view(reset_scroll)
     total = #state.items,
     expanded = state.expanded,
     interactive = state.interactive,
-    dwell_seconds = dwell,
+    paused = state.hovered == true,
+    dwell_seconds = dwell_remaining,
+    dwell_total = dwell_total,
+    dwell_remaining = dwell_remaining,
     progress_seq = state.progress_seq,
     reset_scroll = should_reset,
   }
   state.webview:evaluateJavaScript("window.updateHud(" .. hs.json.encode(payload) .. ")")
 end
 
-local function reset_dwell()
+reset_dwell = function()
+  state.paused_remaining = nil
   if #state.items > 1 then
     state.remaining_ticks = math.min(MAX_ROTATE_TICKS, #state.items * ROTATE_PASSES)
   else
@@ -412,14 +562,19 @@ local function reset_dwell()
   end
 end
 
-local function schedule_autohide()
+schedule_autohide = function(custom_delay)
   stop_autohide()
   if not state.visible or state.interactive or state.hovered then return end
   if (state.remaining_ticks or 0) <= 0 then reset_dwell() end
+  local full_delay = (#state.items > 1) and ROTATE_SECONDS or AUTOHIDE_SECONDS
+  local delay = (type(custom_delay) == "number" and custom_delay > 0)
+    and math.min(full_delay, custom_delay) or full_delay
+  state.dwell_total = full_delay
+  state.dwell_deadline = now_seconds() + delay
   state.progress_seq = (state.progress_seq or 0) + 1
-  local delay = (#state.items > 1) and ROTATE_SECONDS or AUTOHIDE_SECONDS
   state.autohide_timer = hs.timer.doAfter(delay, function()
     state.autohide_timer = nil
+    state.dwell_deadline = nil
     if not state.visible or state.interactive or state.hovered then return end
     state.remaining_ticks = (state.remaining_ticks or 1) - 1
     if state.remaining_ticks <= 0 or #state.items <= 1 then
@@ -430,6 +585,44 @@ local function schedule_autohide()
       push_view(true)
     end
   end)
+end
+
+local function set_hovered(inside)
+  if inside then
+    if state.hovered then return end
+    state.hovered = true
+    if not state.interactive and state.visible then
+      local default_delay = (#state.items > 1) and ROTATE_SECONDS or AUTOHIDE_SECONDS
+      local rem = state.dwell_deadline and (state.dwell_deadline - now_seconds()) or default_delay
+      state.paused_remaining = math.max(1, math.ceil(rem))
+      stop_autohide()
+      push_view(false)
+    end
+    stop_hover_watchdog()
+    if hs.timer and hs.timer.doEvery and hs.mouse and hs.mouse.absolutePosition then
+      state.hover_watchdog = hs.timer.doEvery(0.5, function()
+        if not state.visible or not state.hovered or state.interactive then
+          stop_hover_watchdog()
+          return
+        end
+        local pt = hs.mouse.absolutePosition()
+        local frame = state.webview and state.webview.frame and state.webview:frame() or nil
+        if pt and frame and not point_in_rect(pt, frame) then
+          set_hovered(false)
+        end
+      end)
+    end
+  else
+    stop_hover_watchdog()
+    if not state.hovered then return end
+    state.hovered = false
+    local resume = state.paused_remaining
+    state.paused_remaining = nil
+    if not state.interactive and state.visible then
+      schedule_autohide(resume)
+      push_view(false)
+    end
+  end
 end
 
 local function scroll_preview(dy)
@@ -446,20 +639,16 @@ local function handle_message(msg)
     state.page_ready = true
     if state.visible then push_view(true) end
   elseif action == "hover" then
-    state.hovered = body.inside == true
-    if state.hovered then
-      stop_autohide()
-    else
-      schedule_autohide()
-      push_view(false)
-    end
+    set_hovered(body.inside == true)
   elseif action == "copy" then
     M.copy_current()
   elseif action == "open-url" then
     if type(body.url) == "string" and body.url:match("^https?://") then
+      release_interactive()
       hs.urlevent.openURL(body.url)
     end
   elseif action == "open-path" then
+    release_interactive()
     M.open_path(body.path)
   elseif action == "toggle-expand" then
     M.toggle_expand()
@@ -523,9 +712,11 @@ end
 
 function M.hide()
   stop_autohide()
+  stop_hover_watchdog()
   exit_modal()
   state.visible = false
   state.hovered = false
+  state.paused_remaining = nil
   state.remaining_ticks = 0
   if state.webview then state.webview:hide() end
 end
@@ -886,6 +1077,7 @@ end
 function M.stop()
   state.started = false
   stop_autohide()
+  stop_hover_watchdog()
   if state.debounce_timer then state.debounce_timer:stop(); state.debounce_timer = nil end
   exit_modal()
   if state.modal then state.modal:delete(); state.modal = nil end
