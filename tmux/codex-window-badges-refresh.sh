@@ -9,13 +9,14 @@ STATE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/codex-tmux-status"
 SERVER_STATE_DIR=""
 TMUX_SOCKET=""
 REFRESH_INTERVAL="${CODEX_TMUX_BADGE_REFRESH_INTERVAL:-2}"
-DAEMON_INTERVAL="${CODEX_TMUX_BADGE_DAEMON_INTERVAL:-2}"
+DAEMON_INTERVAL="${CODEX_TMUX_BADGE_DAEMON_INTERVAL:-3}"
 GC_INTERVAL="${CODEX_TMUX_BADGE_GC_INTERVAL:-60}"
 RUN_COLOR="#0969DA"
 RUN_MUTED_COLOR="#8C959F"
 WAIT_COLOR="#BF8700"
 DONE_COLOR="#1A7F37"
 ERROR_COLOR="#CF222E"
+RUN_BLINK="${CODEX_TMUX_BADGE_RUN_BLINK:-0}"
 # A finished task blinks its check mark for this long after completion, then
 # holds it steady until the pane is focused.
 DONE_BLINK_SECONDS="${CODEX_TMUX_BADGE_DONE_BLINK_SECONDS:-60}"
@@ -23,6 +24,10 @@ TRACE_FILE="${CODEX_TMUX_BADGE_TRACE_FILE:-}"
 FORCE_REFRESH=0
 ACK_CHANGED=0
 TARGET_WINDOW=""
+RENDER_NOW=0
+DETECTED_TOOL=""
+DETECTED_STATUS=""
+RENDERED_BADGE=""
 MODE="${1:-}"
 
 state_path_for_pane() {
@@ -159,24 +164,33 @@ server_identity_matches() {
   [[ "${current_socket}" == "${expected_socket}" ]] || return 1
 }
 
-agent_tool() {
+resolve_agent_tool() {
   local command title
   command=${1:-}
   title=${2:-}
+  DETECTED_TOOL=""
 
   case "${command}" in
-    agy) printf 'agy'; return 0 ;;
-    codex|codex-*) printf 'codex'; return 0 ;;
-    claude|claude-*) printf 'claude'; return 0 ;;
+    agy) DETECTED_TOOL="agy"; return 0 ;;
+    codex|codex-*) DETECTED_TOOL="codex"; return 0 ;;
+    claude|claude-*) DETECTED_TOOL="claude"; return 0 ;;
   esac
 
   if [[ "${command}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
     if [[ "${title}" == "✳ "* ]] || is_running_title "${title}"; then
-      printf 'claude'
+      DETECTED_TOOL="claude"
       return 0
     fi
   fi
 
+  return 1
+}
+
+agent_tool() {
+  if resolve_agent_tool "${1:-}" "${2:-}"; then
+    printf '%s' "${DETECTED_TOOL}"
+    return 0
+  fi
   return 1
 }
 
@@ -188,78 +202,69 @@ is_running_title() {
 }
 
 has_token() {
-  local haystack needle
-  haystack=$1
-  needle=$2
-
-  case "${haystack}" in
-    *"|${needle}|"*) return 0 ;;
+  case "$1" in
+    *"|$2|"*) return 0 ;;
     *) return 1 ;;
   esac
 }
 
-append_unique_token() {
-  local haystack needle
-  haystack=$1
-  needle=$2
-
-  if has_token "${haystack}" "${needle}"; then
-    printf '%s' "${haystack}"
-  else
-    printf '%s%s|' "${haystack}" "${needle}"
-  fi
-}
-
-detect_pane_status() {
-  local tool content line
+detect_pane_status_var() {
+  local tool content line total start idx
   local -a lines
-  local detected_status
   tool=${1:-}
   content=${2:-}
   lines=()
-  detected_status=""
+  DETECTED_STATUS=""
+
+  case "${tool}" in
+    codex|claude) ;;
+    *) return 0 ;;
+  esac
 
   # Status controls live at the bottom of both TUIs. Keeping the scope small
   # avoids treating quoted prompts or errors from older turns as current.
   while IFS= read -r line; do
     lines+=("${line}")
-    if (( ${#lines[@]} > 16 )); then
-      lines=("${lines[@]:1}")
-    fi
   done <<< "${content}"
 
-  for line in "${lines[@]}"; do
+  total=${#lines[@]}
+  start=$(( total > 16 ? total - 16 : 0 ))
+  for (( idx = start; idx < total; idx++ )); do
+    line=${lines[idx]}
     case "${tool}" in
       codex)
         if [[ "${line}" == *"You've hit your usage limit"* ]] ||
           [[ "${line}" =~ ^[[:space:]]*■.*[Ee][Rr][Rr][Oo][Rr] ]]; then
-          detected_status="errored"
+          DETECTED_STATUS="errored"
         elif [[ "${line}" =~ ^[[:space:]]*›[[:space:]]+[0-9]+\. ]] ||
           [[ "${line}" =~ Press[[:space:]]enter[[:space:]]to[[:space:]](confirm|continue) ]] ||
           [[ "${line}" =~ enter[[:space:]]to[[:space:]]submit[[:space:]]answer ]]; then
-          detected_status="waiting"
+          DETECTED_STATUS="waiting"
         elif [[ "${line}" =~ ^[[:space:]]*•.*esc[[:space:]]to[[:space:]]interrupt ]] ||
           [[ "${line}" =~ ^[[:space:]]*Working[[:space:]]\(.*esc[[:space:]]to[[:space:]]interrupt\) ]]; then
-          detected_status="working"
+          DETECTED_STATUS="working"
         fi
         ;;
       claude)
         if [[ "${line}" =~ ^[[:space:]]*[Ee][Rr][Rr][Oo][Rr]: ]]; then
-          detected_status="errored"
+          DETECTED_STATUS="errored"
         elif [[ "${line}" == *"Enter to confirm"* ]] ||
           [[ "${line}" =~ ^[[:space:]]*❯[[:space:] ]+[0-9]+\. ]]; then
-          detected_status="waiting"
+          DETECTED_STATUS="waiting"
         elif [[ "${line}" =~ ^[[:space:]]*[✻✳✶✽✢·✦✧+*][[:space:]]+[^[:space:]]+…[[:space:]]+\( ]] ||
           [[ "${line}" =~ ^[[:space:]]*[✻✳✶✽✢·✦✧+*].*esc[[:space:]]to[[:space:]]interrupt ]]; then
-          detected_status="working"
+          DETECTED_STATUS="working"
         fi
         ;;
     esac
   done
+}
 
+detect_pane_status() {
+  detect_pane_status_var "${1:-}" "${2:-}"
   # The lowest matching control is the current one: for example, a permission
   # dialog can be rendered below a still-visible "esc to interrupt" line.
-  printf '%s' "${detected_status}"
+  printf '%s' "${DETECTED_STATUS}"
 }
 
 acknowledge_pane() {
@@ -291,9 +296,9 @@ load_unread_panes() {
 
   while IFS=$'\t' read -r pane_id fresh; do
     [[ "${pane_id}" =~ ^%[0-9]+$ ]] || continue
-    unread_panes=$(append_unique_token "${unread_panes}" "${pane_id}")
+    has_token "${unread_panes}" "${pane_id}" || unread_panes="${unread_panes}${pane_id}|"
     if [[ "${fresh}" == "fresh" ]]; then
-      fresh_done_panes=$(append_unique_token "${fresh_done_panes}" "${pane_id}")
+      has_token "${fresh_done_panes}" "${pane_id}" || fresh_done_panes="${fresh_done_panes}${pane_id}|"
     fi
   done < <(SERVER_STATE_DIR="${SERVER_STATE_DIR}" DONE_BLINK_SECONDS="${DONE_BLINK_SECONDS}" python3 - <<'PY'
 import json
@@ -326,55 +331,42 @@ PY
 }
 
 record_captured_pane() {
-  local window_id pane_id tool running_title pane_content pane_status state_path
+  local window_id pane_id tool running_title pane_content agy_state pane_status state_path
   window_id=$1
   pane_id=$2
   tool=$3
   running_title=$4
   pane_content=$5
+  agy_state=${6:-}
 
-  pane_status=$(detect_pane_status "${tool}" "${pane_content}")
   if [[ "${tool}" == agy ]]; then
-    pane_status=$(tmux_for_socket show-options -pqv -t "${pane_id}" @agy-state 2>/dev/null || true)
-    case "${pane_status}" in working|waiting|errored) ;; *) pane_status="" ;; esac
+    case "${agy_state}" in
+      working|waiting|errored) pane_status="${agy_state}" ;;
+      *) pane_status="" ;;
+    esac
+  else
+    detect_pane_status_var "${tool}" "${pane_content}"
+    pane_status="${DETECTED_STATUS}"
   fi
   if [[ -z "${pane_status}" && "${running_title}" == "1" ]]; then
     pane_status="working"
   fi
 
   case "${pane_status}" in
-    errored) errored_windows=$(append_unique_token "${errored_windows}" "${window_id}") ;;
-    waiting) waiting_windows=$(append_unique_token "${waiting_windows}" "${window_id}") ;;
-    working) running_windows=$(append_unique_token "${running_windows}" "${window_id}") ;;
+    errored) has_token "${errored_windows}" "${window_id}" || errored_windows="${errored_windows}${window_id}|" ;;
+    waiting) has_token "${waiting_windows}" "${window_id}" || waiting_windows="${waiting_windows}${window_id}|" ;;
+    working) has_token "${running_windows}" "${window_id}" || running_windows="${running_windows}${window_id}|" ;;
   esac
 
   if [[ -z "${pane_status}" ]]; then
-    state_path=$(state_path_for_pane "${pane_id}")
+    state_path="${SERVER_STATE_DIR}/pane-${pane_id#%}.json"
     if [[ -f "${state_path}" ]] && has_token "${unread_panes}" "${pane_id}"; then
-      done_windows=$(append_unique_token "${done_windows}" "${window_id}")
+      has_token "${done_windows}" "${window_id}" || done_windows="${done_windows}${window_id}|"
       if has_token "${fresh_done_panes}" "${pane_id}"; then
-        fresh_done_windows=$(append_unique_token "${fresh_done_windows}" "${window_id}")
+        has_token "${fresh_done_windows}" "${window_id}" || fresh_done_windows="${fresh_done_windows}${window_id}|"
       fi
     fi
   fi
-}
-
-old_badge_for_window() {
-  local old_badges window_id line id value
-  old_badges=$1
-  window_id=$2
-
-  while IFS= read -r line; do
-    [[ -n "${line}" ]] || continue
-    id=${line%%$'\t'*}
-    value=${line#*$'\t'}
-    if [[ "${id}" == "${window_id}" ]]; then
-      printf '%s' "${value}"
-      return 0
-    fi
-  done <<EOF
-${old_badges}
-EOF
 }
 
 should_refresh() {
@@ -399,39 +391,38 @@ should_refresh() {
   printf '%s\n' "${now}" > "${stamp_path}"
 }
 
-render_running() {
+render_running_var() {
   local phase dot_color
-
-  phase=$(( ($(date +%s) / 2) % 2 ))
   dot_color="${RUN_COLOR}"
-
-  if [[ ${phase} -eq 1 ]]; then
-    dot_color="${RUN_MUTED_COLOR}"
+  if [[ "${RUN_BLINK}" == "1" ]]; then
+    phase=$(( (RENDER_NOW / 2) % 2 ))
+    if [[ ${phase} -eq 1 ]]; then
+      dot_color="${RUN_MUTED_COLOR}"
+    fi
   fi
-
-  printf ' #[push-default]#[fg=%s,bold]●#[pop-default]' "${dot_color}"
+  RENDERED_BADGE=" #[push-default]#[fg=${dot_color},bold]●#[pop-default]"
 }
 
-render_waiting() {
-  printf ' #[push-default]#[fg=%s,bold]◆#[pop-default]' "${WAIT_COLOR}"
+render_waiting_var() {
+  RENDERED_BADGE=" #[push-default]#[fg=${WAIT_COLOR},bold]◆#[pop-default]"
 }
 
-# render_done [blink]: with "1" the check mark alternates between green and
-# muted on the same 2-second phase as the running dot.
-render_done() {
+# render_done_var [blink]: with "1" the check mark alternates between green and
+# muted on a 2-second phase.
+render_done_var() {
   local color phase
   color="${DONE_COLOR}"
   if [[ "${1:-}" == "1" ]]; then
-    phase=$(( ($(date +%s) / 2) % 2 ))
+    phase=$(( (RENDER_NOW / 2) % 2 ))
     if [[ ${phase} -eq 1 ]]; then
       color="${RUN_MUTED_COLOR}"
     fi
   fi
-  printf ' #[push-default]#[fg=%s,bold]󰄬#[pop-default]' "${color}"
+  RENDERED_BADGE=" #[push-default]#[fg=${color},bold]󰄬#[pop-default]"
 }
 
-render_errored() {
-  printf ' #[push-default]#[fg=%s,bold]×#[pop-default]' "${ERROR_COLOR}"
+render_errored_var() {
+  RENDERED_BADGE=" #[push-default]#[fg=${ERROR_COLOR},bold]×#[pop-default]"
 }
 
 gc_stale_state_files() {
@@ -442,7 +433,7 @@ gc_stale_state_files() {
   [[ -d "${SERVER_STATE_DIR}" ]] || return 0
 
   stamp_path="${SERVER_STATE_DIR}/.gc-stamp"
-  now=$(date +%s)
+  now=${RENDER_NOW:-$(date +%s)}
   last=0
   if [[ -f "${stamp_path}" ]]; then
     IFS= read -r last < "${stamp_path}" || last=0
@@ -465,7 +456,7 @@ gc_stale_state_files() {
   while IFS= read -r pane_id; do
     [[ "${pane_id}" =~ ^%[0-9]+$ ]] || continue
     if ! has_token "${current_panes}" "${pane_id}"; then
-      current_panes=$(append_unique_token "${current_panes}" "${pane_id}")
+      current_panes="${current_panes}${pane_id}|"
       valid_pane_count=$(( valid_pane_count + 1 ))
     fi
   done <<< "${pane_listing}"
@@ -497,29 +488,31 @@ list_windows_for_refresh() {
 list_panes_for_refresh() {
   if [[ -n "${TARGET_WINDOW}" ]]; then
     tmux_for_socket list-panes -t "${TARGET_WINDOW}" -F \
-      "#{window_id}"$'\t'"#{pane_id}"$'\t'"#{pane_current_command}"$'\t'"#{pane_title}" \
+      "#{window_id}"$'\t'"#{pane_id}"$'\t'"#{pane_current_command}"$'\t'"#{pane_title}"$'\t'"#{@agy-state}" \
       2>/dev/null || true
   else
     tmux_for_socket list-panes -a -F \
-      "#{window_id}"$'\t'"#{pane_id}"$'\t'"#{pane_current_command}"$'\t'"#{pane_title}" \
+      "#{window_id}"$'\t'"#{pane_id}"$'\t'"#{pane_current_command}"$'\t'"#{pane_title}"$'\t'"#{@agy-state}" \
       2>/dev/null || true
   fi
 }
 
 main() {
   local windows old_badges errored_windows waiting_windows running_windows done_windows fresh_done_windows
-  local seen_windows seen_panes
-  local window_id old_badge pane_id pane_cmd pane_title badge tool running_title pane_content
+  local seen_windows seen_panes field_sep
+  local window_id old_badge pane_id pane_cmd pane_title agy_state badge tool running_title pane_content
 
   resolve_server_state_dir || return 0
+  RENDER_NOW=$(date +%s)
   if [[ -z "${TARGET_WINDOW}" ]]; then
     should_refresh || return 0
     gc_stale_state_files
   fi
   load_unread_panes
 
+  field_sep=$'\x1f'
   windows=$'\n'
-  old_badges=""
+  old_badges="${field_sep}"
   seen_windows="|"
   seen_panes="|"
   errored_windows="|"
@@ -531,27 +524,31 @@ main() {
   while IFS=$'\t' read -r window_id old_badge; do
     [[ -n "${window_id}" ]] || continue
     has_token "${seen_windows}" "${window_id}" && continue
-    seen_windows=$(append_unique_token "${seen_windows}" "${window_id}")
+    seen_windows="${seen_windows}${window_id}|"
     trace_event window "${window_id}"
     windows="${windows}${window_id}"$'\n'
-    old_badges="${old_badges}${window_id}"$'\t'"${old_badge}"$'\n'
+    old_badges="${old_badges}${window_id}=${old_badge}${field_sep}"
   done < <(list_windows_for_refresh)
 
-  while IFS=$'\t' read -r window_id pane_id pane_cmd pane_title; do
+  while IFS=$'\t' read -r window_id pane_id pane_cmd pane_title agy_state; do
     [[ -n "${window_id}" && -n "${pane_id}" ]] || continue
     has_token "${seen_panes}" "${pane_id}" && continue
-    seen_panes=$(append_unique_token "${seen_panes}" "${pane_id}")
-    tool=$(agent_tool "${pane_cmd}" "${pane_title}" || true)
-    [[ -n "${tool}" ]] || continue
+    seen_panes="${seen_panes}${pane_id}|"
+    resolve_agent_tool "${pane_cmd}" "${pane_title}" || continue
+    tool="${DETECTED_TOOL}"
 
     running_title=0
     if is_running_title "${pane_title}"; then
       running_title=1
     fi
-    trace_event capture "${pane_id}"
-    pane_content=$(tmux_for_socket capture-pane -p -J -t "${pane_id}" 2>/dev/null || true)
+    if [[ "${tool}" == agy ]]; then
+      pane_content=""
+    else
+      trace_event capture "${pane_id}"
+      pane_content=$(tmux_for_socket capture-pane -p -J -t "${pane_id}" 2>/dev/null || true)
+    fi
     record_captured_pane \
-      "${window_id}" "${pane_id}" "${tool}" "${running_title}" "${pane_content}"
+      "${window_id}" "${pane_id}" "${tool}" "${running_title}" "${pane_content}" "${agy_state:-}"
   done < <(list_panes_for_refresh)
 
   # Freeze the socket inode generation through the expensive scan. A server
@@ -565,20 +562,27 @@ main() {
   while IFS= read -r window_id; do
     [[ -n "${window_id}" ]] || continue
 
-    badge=""
+    RENDERED_BADGE=""
     if has_token "${errored_windows}" "${window_id}"; then
-      badge=$(render_errored)
+      render_errored_var
     elif has_token "${waiting_windows}" "${window_id}"; then
-      badge=$(render_waiting)
+      render_waiting_var
     elif has_token "${running_windows}" "${window_id}"; then
-      badge=$(render_running)
+      render_running_var
     elif has_token "${fresh_done_windows}" "${window_id}"; then
-      badge=$(render_done 1)
+      render_done_var 1
     elif has_token "${done_windows}" "${window_id}"; then
-      badge=$(render_done)
+      render_done_var
     fi
+    badge="${RENDERED_BADGE}"
 
-    old_badge=$(old_badge_for_window "${old_badges}" "${window_id}")
+    old_badge=""
+    case "${old_badges}" in
+      *"${field_sep}${window_id}="*)
+        old_badge=${old_badges#*"${field_sep}${window_id}="}
+        old_badge=${old_badge%%"${field_sep}"*}
+        ;;
+    esac
     if [[ "${old_badge}" != "${badge}" ]]; then
       tmux_for_socket set-window-option -q -t "${window_id}" @codex-badge "${badge}" >/dev/null 2>&1 || true
     fi
@@ -849,7 +853,7 @@ signal.signal(signal.SIGINT, request_stop)
 signal.signal(signal.SIGTERM, request_stop)
 retire_legacy_daemons()
 
-interval = float(os.environ.get("CODEX_TMUX_BADGE_DAEMON_INTERVAL", "2"))
+interval = float(os.environ.get("CODEX_TMUX_BADGE_DAEMON_INTERVAL", "3"))
 max_loops = int(os.environ.get("CODEX_TMUX_BADGE_DAEMON_MAX_LOOPS", "0"))
 configured_render_timeout = os.environ.get("CODEX_TMUX_BADGE_RENDER_TIMEOUT", "")
 render_timeout = (

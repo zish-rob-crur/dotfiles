@@ -29,7 +29,7 @@ NEW_SESSION_MATCH_SECONDS = 30
 RESUME_PICKER_MATCH_SECONDS = 10 * 60
 SQLITE_RETRIES = 3
 SQLITE_RETRY_SECONDS = 0.03
-REFRESH_INTERVAL = float(os.environ.get("CODEX_SESSION_TITLE_REFRESH_INTERVAL", "10"))
+REFRESH_INTERVAL = float(os.environ.get("CODEX_SESSION_TITLE_REFRESH_INTERVAL", "30"))
 REFRESH_STAMP = (
     Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
     / "tmux-pane-layout-status"
@@ -370,17 +370,24 @@ def refresh_codex_pane_titles(force: bool = False) -> int:
     except (OSError, subprocess.CalledProcessError):
         return 0
 
-    codex_home, sqlite_home = resolve_codex_locations()
     codex_cwds = {
         pane.get("path", "")
         for pane in panes
         if RESTART.pane_tool(pane) == "codex" and pane.get("path", "")
     }
-    records = load_thread_records(sqlite_home, codex_cwds)
-    picker_titles = load_session_index_titles(codex_home)
-    live_ids = resolve_live_thread_ids(panes, records)
-    titles = display_titles(records, picker_titles, set(live_ids.values()))
     old_options = old_pane_options()
+    if not codex_cwds and not any(old_id or old_title for old_id, old_title in old_options.values()):
+        return 0
+
+    if codex_cwds:
+        codex_home, sqlite_home = resolve_codex_locations()
+        records = load_thread_records(sqlite_home, codex_cwds)
+        picker_titles = load_session_index_titles(codex_home)
+        live_ids = resolve_live_thread_ids(panes, records)
+        titles = display_titles(records, picker_titles, set(live_ids.values()))
+    else:
+        live_ids = {}
+        titles = {}
     changed = 0
 
     for pane in panes:

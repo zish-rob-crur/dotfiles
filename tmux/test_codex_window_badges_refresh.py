@@ -682,6 +682,18 @@ os.close(lock_fd)
             self.assertEqual(sum(line.startswith("window\t") for line in trace), 1)
             self.assertEqual(sum(line.startswith("capture\t") for line in trace), 1)
 
+    def test_agy_pane_uses_inline_state_without_capture_or_show_options(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = FakeTmuxEnvironment(Path(temporary))
+            fake.panes.write_text("@1\t%1\tagy\tagy\tworking\n", encoding="utf-8")
+
+            fake.run("--force")
+
+            calls = fake.calls()
+            self.assertFalse(any(call.startswith("capture-pane ") for call in calls))
+            self.assertFalse(any(call.startswith("show-options ") for call in calls))
+            self.assertIn("●", fake.badge.read_text(encoding="utf-8"))
+
     def test_fresh_completion_blinks_then_holds_steady(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fake = FakeTmuxEnvironment(Path(temporary))

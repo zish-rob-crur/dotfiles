@@ -17,9 +17,11 @@ from codex_session_titles import refresh_codex_pane_titles
 
 
 TAB = "\t"
+HOME_STR = str(Path.home())
+HOME_REAL = os.path.realpath(HOME_STR)
 STATE_DIR = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "tmux-pane-layout-status"
 REFRESH_INTERVAL = float(os.environ.get("TMUX_PANE_LAYOUT_REFRESH_INTERVAL", "2"))
-DAEMON_INTERVAL = float(os.environ.get("TMUX_PANE_LAYOUT_DAEMON_INTERVAL", "2"))
+DAEMON_INTERVAL = float(os.environ.get("TMUX_PANE_LAYOUT_DAEMON_INTERVAL", "3"))
 
 SHELL_ICON = ""
 GRID_ICON = ""
@@ -240,7 +242,10 @@ def display_basename(path: str) -> str:
         return "~"
 
     expanded = os.path.expanduser(path)
-    if os.path.realpath(expanded) == os.path.realpath(str(Path.home())):
+    if expanded == HOME_STR or (
+        os.path.basename(expanded.rstrip(os.sep)) == os.path.basename(HOME_STR)
+        and os.path.realpath(expanded) == HOME_REAL
+    ):
         return "~"
 
     return os.path.basename(expanded.rstrip(os.sep)) or expanded
@@ -330,7 +335,7 @@ def list_old_values() -> dict[str, tuple[str, str]]:
             continue
         window_id, _, rest = line.partition(TAB)
         signal, _, icon = rest.partition(TAB)
-        if window_id:
+        if window_id and window_id not in old_values:
             old_values[window_id] = (signal, icon)
     return old_values
 
@@ -350,35 +355,28 @@ def list_old_pane_labels() -> dict[str, tuple[str, str]]:
             continue
         pane_id, _, rest = line.partition(TAB)
         active, _, inactive = rest.partition(TAB)
-        if pane_id:
+        if pane_id and pane_id not in old_values:
             old_values[pane_id] = (active, inactive)
     return old_values
 
 
-def list_panes() -> dict[str, list[Pane]]:
-    fmt = TAB.join(
-        [
-            "#{window_id}",
-            "#{pane_id}",
-            "#{pane_active}",
-            "#{pane_left}",
-            "#{pane_top}",
-            "#{pane_width}",
-            "#{pane_height}",
-            "#{pane_current_command}",
-            "#{pane_title}",
-            "#{@codex-session-title}",
-            "#{pane_current_path}",
-        ]
-    )
-    output = tmux(["list-panes", "-a", "-F", fmt])
+def parse_panes_snapshot(
+    output: str,
+) -> tuple[
+    dict[str, tuple[str, str]],
+    dict[str, tuple[str, str]],
+    dict[str, list[Pane]],
+]:
+    old_window_values: dict[str, tuple[str, str]] = {}
+    old_pane_labels: dict[str, tuple[str, str]] = {}
     panes_by_window: dict[str, list[Pane]] = defaultdict(list)
+    seen_panes: set[str] = set()
 
     for line in output.splitlines():
         if not line:
             continue
-        parts = line.split(TAB, 10)
-        if len(parts) != 11:
+        parts = line.split(TAB, 14)
+        if len(parts) != 15:
             continue
 
         (
@@ -393,7 +391,16 @@ def list_panes() -> dict[str, list[Pane]]:
             title,
             session_title,
             path,
+            old_signal,
+            old_icon,
+            old_active_label,
+            old_inactive_label,
         ) = parts
+        if window_id and window_id not in old_window_values:
+            old_window_values[window_id] = (old_signal, old_icon)
+        if not pane_id or pane_id in seen_panes:
+            continue
+
         try:
             pane = Pane(
                 window_id=window_id,
@@ -411,8 +418,42 @@ def list_panes() -> dict[str, list[Pane]]:
         except ValueError:
             continue
 
+        seen_panes.add(pane_id)
+        old_pane_labels[pane_id] = (old_active_label, old_inactive_label)
         panes_by_window[window_id].append(pane)
 
+    return old_window_values, old_pane_labels, panes_by_window
+
+
+def collect_snapshot() -> tuple[
+    dict[str, tuple[str, str]],
+    dict[str, tuple[str, str]],
+    dict[str, list[Pane]],
+]:
+    fmt = TAB.join(
+        [
+            "#{window_id}",
+            "#{pane_id}",
+            "#{pane_active}",
+            "#{pane_left}",
+            "#{pane_top}",
+            "#{pane_width}",
+            "#{pane_height}",
+            "#{pane_current_command}",
+            "#{pane_title}",
+            "#{@codex-session-title}",
+            "#{pane_current_path}",
+            "#{@pane-layout-signal}",
+            "#{@pane-window-icon}",
+            "#{@zish-pane-label-active}",
+            "#{@zish-pane-label-inactive}",
+        ]
+    )
+    return parse_panes_snapshot(tmux(["list-panes", "-a", "-F", fmt]))
+
+
+def list_panes() -> dict[str, list[Pane]]:
+    _old_windows, _old_labels, panes_by_window = collect_snapshot()
     return panes_by_window
 
 
@@ -443,10 +484,14 @@ def refresh(force: bool = False, print_only: bool = False) -> int:
     if not print_only:
         refresh_codex_pane_titles()
 
-    old_values = list_old_values()
-    old_pane_labels = list_old_pane_labels()
-    panes_by_window = list_panes()
+    old_values, old_pane_labels, panes_by_window = collect_snapshot()
     changed = 0
+    commands: list[str] = []
+
+    def queue(cmd: list[str]) -> None:
+        if commands:
+            commands.append(";")
+        commands.extend(cmd)
 
     for window_id, (old_signal, old_icon) in old_values.items():
         panes = panes_by_window.get(window_id, [])
@@ -457,11 +502,11 @@ def refresh(force: bool = False, print_only: bool = False) -> int:
             continue
 
         if signal != old_signal:
-            tmux(["set-window-option", "-q", "-t", window_id, "@pane-layout-signal", signal])
+            queue(["set-window-option", "-q", "-t", window_id, "@pane-layout-signal", signal])
             changed += 1
 
         if icon != old_icon:
-            tmux(["set-window-option", "-q", "-t", window_id, "@pane-window-icon", icon])
+            queue(["set-window-option", "-q", "-t", window_id, "@pane-window-icon", icon])
             changed += 1
 
         for pane in panes:
@@ -469,15 +514,16 @@ def refresh(force: bool = False, print_only: bool = False) -> int:
             old_active, old_inactive = old_pane_labels.get(pane.pane_id, ("", ""))
 
             if active_label != old_active:
-                tmux(["set-option", "-pq", "-t", pane.pane_id, "@zish-pane-label-active", active_label])
+                queue(["set-option", "-pq", "-t", pane.pane_id, "@zish-pane-label-active", active_label])
                 changed += 1
 
             if inactive_label != old_inactive:
-                tmux(["set-option", "-pq", "-t", pane.pane_id, "@zish-pane-label-inactive", inactive_label])
+                queue(["set-option", "-pq", "-t", pane.pane_id, "@zish-pane-label-inactive", inactive_label])
                 changed += 1
 
     if changed:
-        tmux(["refresh-client", "-S"])
+        queue(["refresh-client", "-S"])
+        tmux(commands)
 
     return changed
 

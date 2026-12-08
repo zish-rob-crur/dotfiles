@@ -227,6 +227,49 @@ class PaneLabelTests(unittest.TestCase):
         self.assertIn("Fix editor race", inactive)
         self.assertNotIn("project · project", active)
 
+    def test_grouped_sessions_deduplicate_panes_and_batch_updates(self) -> None:
+        row = "\t".join(
+            [
+                "@4",
+                "%9",
+                "1",
+                "0",
+                "0",
+                "100",
+                "30",
+                "agy",
+                "agy",
+                "",
+                "/tmp/project",
+                "×3",
+                "",
+                "",
+                "",
+            ]
+        )
+        # Three grouped sessions return the same window/pane row 3 times.
+        raw = f"{row}\n{row}\n{row}\n"
+        old_win, old_labels, panes_by_win = LAYOUT.parse_panes_snapshot(raw)
+        self.assertEqual(list(old_win), ["@4"])
+        self.assertEqual(len(panes_by_win["@4"]), 1)
+        self.assertEqual(LAYOUT.render_signal(panes_by_win["@4"]), LAYOUT.AGY_ICON)
+
+        calls: list[list[str]] = []
+
+        def fake_tmux(args: list[str], check: bool = False) -> str:
+            calls.append(args)
+            return raw if args[0] == "list-panes" else ""
+
+        with (
+            mock.patch.object(LAYOUT, "tmux", side_effect=fake_tmux),
+            mock.patch.object(LAYOUT, "refresh_codex_pane_titles", return_value=0),
+        ):
+            changed = LAYOUT.refresh(force=True)
+
+        self.assertEqual(changed, 3)  # signal + active label + inactive label
+        self.assertEqual(len(calls), 2)  # 1 list-panes + 1 batched mutation
+        self.assertIn("refresh-client", calls[1])
+
 
 if __name__ == "__main__":
     unittest.main()
