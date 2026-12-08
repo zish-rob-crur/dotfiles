@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/codex-tmux-status"
-DESKTOP_NOTIFY_SCRIPT="${SCRIPT_DIR}/codex-notify-ghostty.py"
+ROUTER="${SCRIPT_DIR}/codex-notify-router.py"
 STATE_HELPER="${SCRIPT_DIR}/assistant_completion_state.py"
 
 handle_notify() {
@@ -24,10 +24,9 @@ handle_notify() {
   fi
 
   # Direct/manual invocation is still fail-closed. The outer router supplies
-  # --classified-root so Sky, this sidebar, and the desktop notifier all reuse
-  # the same SQLite snapshot instead of racing through separate queries.
+  # --classified-root so the sidebar reuses its classification.
   if [[ "${classified_root}" != true ]]; then
-    classification=$(python3 "${DESKTOP_NOTIFY_SCRIPT}" --classify "${payload}" 2>/dev/null || true)
+    classification=$(python3 "${ROUTER}" --classify "${payload}" 2>/dev/null || true)
     [[ "${classification}" == "root" ]] || return 0
   fi
 
@@ -46,8 +45,7 @@ handle_notify() {
     fi
   fi
 
-  # State persistence is useful for tmux badges, but it must never suppress a
-  # root desktop completion notification if disk or JSON handling fails.
+  # The badge and Hammerspoon preview both consume this completion state.
   python3 "${STATE_HELPER}" \
     --state-dir "${STATE_DIR}" \
     --tmux-meta "${tmux_meta}" \
@@ -56,10 +54,6 @@ handle_notify() {
 
   if [[ -n "${TMUX:-}" ]]; then
     tmux -S "${TMUX%%,*}" refresh-client -S >/dev/null 2>&1 || true
-  fi
-
-  if [[ -f "${DESKTOP_NOTIFY_SCRIPT}" ]]; then
-    python3 "${DESKTOP_NOTIFY_SCRIPT}" --classified-root "${payload}" >/dev/null 2>&1 || true
   fi
 }
 

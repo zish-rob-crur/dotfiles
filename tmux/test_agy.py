@@ -33,7 +33,6 @@ class AgyTests(unittest.TestCase):
         self.tmux = patch.object(hook, 'tmux', side_effect=tmux).start()
         self.write = patch.object(hook, 'write_completion', return_value=True).start()
         self.ack = patch.object(hook, 'acknowledge').start()
-        self.notify = patch.object(hook, 'notify').start()
         self.addCleanup(patch.stopall)
         self.payload = {'conversationId':'conversation-1','fullyIdle':True,'terminationReason':'NO_TOOL_CALL','executionNum':1,'workspacePaths':['/work']}
 
@@ -53,29 +52,26 @@ class AgyTests(unittest.TestCase):
         self.assertTrue(hook.handle('PreInvocation', self.payload, self.env))
         self.ack.assert_called_once()
         self.assertEqual(self.options['@agy-state'],'working')
-        self.notify.assert_not_called()
 
-    def test_completion_is_written_and_notified_only_once(self):
+    def test_completion_is_written_only_once(self):
         self.assertTrue(hook.handle('Stop',self.payload,self.env))
         self.assertFalse(hook.handle('Stop',self.payload,self.env))
         self.write.assert_called_once()
         self.assertEqual(self.write.call_args.args[3], 'agy')
         self.assertEqual(self.write.call_args.args[2]['session_id'], 'conversation-1')
-        self.notify.assert_called_once()
         self.assertEqual(self.options['@agy-state'],'')
 
     def test_new_turn_can_reuse_execution_number_after_resume(self):
         hook.handle('Stop', self.payload, self.env)
         hook.handle('PreInvocation', self.payload, self.env)
         self.assertTrue(hook.handle('Stop', self.payload, self.env))
-        self.assertEqual(self.notify.call_count, 2)
+        self.assertEqual(self.write.call_count, 2)
 
     def test_background_and_error_are_not_completed(self):
         for changes, state in [({'fullyIdle':False},'working'), ({'error':'failed'},'errored'), ({'terminationReason':'cancelled'},'')]:
             hook.handle('Stop',{**self.payload,**changes},self.env)
             self.assertEqual(self.options['@agy-state'],state)
         self.write.assert_not_called()
-        self.notify.assert_not_called()
 
     def test_stale_pane_session_and_ide_are_ignored(self):
         for changes in [{'conversationId':'other'}, {'conversationId':''}]:
@@ -87,7 +83,6 @@ class AgyTests(unittest.TestCase):
         self.assertFalse(hook.handle('Stop',self.payload,self.env))
         self.assertFalse(hook.handle('Stop',self.payload,{}))
         self.write.assert_not_called()
-        self.notify.assert_not_called()
 
     def test_installer_preserves_other_hooks_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as d:

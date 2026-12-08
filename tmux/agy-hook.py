@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Antigravity lifecycle -> tmux status and Ghostty completion notification."""
+"""Antigravity lifecycle -> tmux status and agent preview."""
 from __future__ import annotations
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -33,21 +32,6 @@ def event_state(event, payload):
     if payload.get('error') or payload.get('terminationReason') == 'error':
         return 'errored'
     return 'done' if payload.get('terminationReason') in ('model_stop', 'NO_TOOL_CALL') else 'idle'
-
-
-def notify(payload):
-    spec = importlib.util.spec_from_file_location('ghostty_notify', HERE/'codex-notify-ghostty.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    context = module.tmux_context()
-    title = 'Antigravity 完成'
-    task = module.truncate(module.collapse(str(payload.get('lastUserInput', '任务完成'))), 110)
-    location = module.tmux_label(context)
-    message = module.truncate(' · '.join(filter(None, [title, location, task])), 180)
-    if module.is_ghostty(context.get('client_termname', ''), context.get('client_termtype', '')):
-        if module.send_osc9(context.get('client_tty', ''), message):
-            return
-    module.send_terminal_notifier(title, task, location, 'agy-'+payload['conversationId'])
 
 
 def handle(event, payload, environment=None):
@@ -87,8 +71,6 @@ def handle(event, payload, environment=None):
             return False
         tmux(socket, 'set-option', '-pq', '-t', pane, '@agy-last-completion', event_key)
     tmux(socket, 'set-option', '-pq', '-t', pane, '@agy-state', '' if state in ('done','idle') else state)
-    if state == 'done':
-        notify(payload)
     return True
 
 
@@ -125,7 +107,7 @@ def main():
         if isinstance(payload, dict):
             handle(args.event, payload)
     except (OSError, ValueError, subprocess.SubprocessError):
-        pass  # A notification failure must never interrupt the agent.
+        pass  # A status update failure must never interrupt the agent.
     print(json.dumps({'decision':'allow'} if args.event == 'Stop' else {}))
 
 

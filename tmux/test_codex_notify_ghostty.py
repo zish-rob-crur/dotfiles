@@ -1129,7 +1129,7 @@ class SidebarIntegrationTests(unittest.TestCase, StateDatabaseMixin):
         )
         fake_tmux.chmod(0o755)
         fake_notifier = self.fake_bin / "terminal-notifier"
-        fake_notifier.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_notifier.write_text('#!/bin/sh\ntouch "$XDG_CACHE_HOME/desktop-notified"\n', encoding="utf-8")
         fake_notifier.chmod(0o755)
 
     def tearDown(self) -> None:
@@ -1176,6 +1176,7 @@ class SidebarIntegrationTests(unittest.TestCase, StateDatabaseMixin):
         state_path = state_dir / "pane-42.json"
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(state_path.read_text())["thread_id"], "root")
+        self.assertFalse((self.cache_home / "desktop-notified").exists())
 
     def test_rebound_fake_tmux_server_cannot_receive_old_completion(self) -> None:
         payload = json.dumps(self.notification("root"))
@@ -1207,7 +1208,7 @@ class SidebarIntegrationTests(unittest.TestCase, StateDatabaseMixin):
             [],
         )
 
-    def test_state_failure_does_not_swallow_desktop_notifier(self) -> None:
+    def test_state_failure_returns_quietly_without_a_desktop_notification(self) -> None:
         real_python = sys.executable
         wrapper = self.fake_bin / "python3"
         wrapper.write_text(
@@ -1230,7 +1231,7 @@ class SidebarIntegrationTests(unittest.TestCase, StateDatabaseMixin):
         log = self.log_path.read_text(encoding="utf-8")
         self.assertEqual(result.returncode, 0)
         self.assertIn("assistant_completion_state.py", log)
-        self.assertIn("codex-notify-ghostty.py --classified-root", log)
+        self.assertNotIn("codex-notify-ghostty.py", log)
 
 
 class ClaudeHookIntegrationTests(unittest.TestCase):
