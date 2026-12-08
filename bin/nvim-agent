@@ -177,7 +177,7 @@ launch_tmux_editor() {
     [ -n "${TMUX_PANE:-}" ] || return 1
     command -v tmux >/dev/null 2>&1 || return 1
 
-    # auto picks a right split on wide panes and a bottom split on narrow panes.
+    # Auto uses another tiled pane's space when available; otherwise split the source.
     # Override with: NVIM_AGENT_LAYOUT=right|bottom|popup|current.
     layout="${NVIM_AGENT_LAYOUT:-auto}"
     case "$layout" in
@@ -192,6 +192,34 @@ launch_tmux_editor() {
             ;;
     esac
 
+    source_pane="${NVIM_AGENT_TMUX_PANE:-$TMUX_PANE}"
+    if [ "$layout" = auto ]; then
+        # A floating editor covers a neighbor without moving any tiled borders.
+        # Older tmux versions lack pane_floating_flag and thus produce no candidate.
+        editor_rect="$(tmux list-panes -t "$source_pane" -F '#{pane_id} #{window_zoomed_flag} #{pane_floating_flag} #{pane_left} #{pane_top} #{pane_width} #{pane_height}' |
+            awk -v source="$source_pane" -v agent="${DOTAGENT_AGENT:-}" '
+                NF != 7 {next}
+                $1 == source && agent == "agy" {
+                    # With no visible neighbor, overlay half of the source instead
+                    # of resizing it and making agy reflow its transcript twice.
+                    if ($6 >= 140) {
+                        width = int($6/2)
+                        overlay = ($4+$6-width) " " $5 " " width " " $7
+                    } else {
+                        overlay = $4 " " $5 " " $6 " " int($7/2)
+                    }
+                }
+                $1 != source && !$2 && !$3 && $6 > 2 && $7 > 2 && $6*$7 > area {
+                    area = $6*$7; neighbor = $4 " " $5 " " ($6-2) " " ($7-2)
+                }
+                END {print (neighbor ? neighbor : overlay)}')"
+        if [ -n "$editor_rect" ]; then
+            read -r editor_x editor_y editor_width editor_height <<EOF
+$editor_rect
+EOF
+            layout=float
+        fi
+    fi
     if [ "$layout" = auto ]; then
         pane_width="$(tmux display-message -p -t "$TMUX_PANE" '#{pane_width}' 2>/dev/null || true)"
         min_side_width="${NVIM_AGENT_MIN_SIDE_WIDTH:-140}"
@@ -212,7 +240,6 @@ launch_tmux_editor() {
 
     status_file="$(mktemp "${TMPDIR:-/tmp}/nvim-agent-status.XXXXXX" 2>/dev/null)" || return 1
     wait_channel="nvim-agent-$$-$(date +%s)"
-    source_pane="${NVIM_AGENT_TMUX_PANE:-$TMUX_PANE}"
     child_wait_channel=""
     if [ "$layout" = popup ]; then
         child_wait_channel="$wait_channel"
@@ -240,7 +267,16 @@ launch_tmux_editor() {
         child_command="$child_command $(shell_quote "$argument")"
     done
 
+    restore_zoom=0
+    if [ "$layout" = right ] || [ "$layout" = bottom ]; then
+        restore_zoom="$(tmux display-message -p -t "$source_pane" '#{&&:#{pane_active},#{window_zoomed_flag}}' 2>/dev/null)"
+    fi
     case "$layout" in
+        float)
+            child_pane="$(tmux new-pane -A -P -F '#{pane_id}' -t "$source_pane" \
+                -X "$editor_x" -Y "$editor_y" -x "$editor_width" -y "$editor_height" \
+                -c '#{pane_current_path}' "$child_command")"
+            ;;
         right)
             child_pane="$(tmux split-window -P -F '#{pane_id}' \
                 -h -l "${NVIM_AGENT_RIGHT_SIZE:-55%}" \
@@ -260,7 +296,15 @@ launch_tmux_editor() {
     esac
     launch_status=$?
 
+    # A split clears zoom. Restore it only while focus still belongs to this edit.
+    restore_editor_zoom() {
+        [ "$restore_zoom" = 1 ] || return 0
+        tmux if-shell -t "$source_pane" -F \
+            "#{&&:#{!:#{window_zoomed_flag}},#{||:#{pane_active},#{==:#{P:#{?pane_active,#{pane_id},}},${child_pane:-none}}}}" \
+            "resize-pane -Z -t $source_pane" >/dev/null 2>&1 || true
+    }
     if [ "$launch_status" -ne 0 ]; then
+        restore_editor_zoom
         rm -f "$status_file"
         return 1
     fi
@@ -274,6 +318,7 @@ launch_tmux_editor() {
     else
         wait_for_tmux_child_status "$status_file" "$child_pane"
         wait_status=$?
+        restore_editor_zoom
         if [ "$wait_status" -ne 0 ]; then
             rm -f "$status_file"
             return "$wait_status"
@@ -289,9 +334,18 @@ launch_tmux_editor() {
     return "$editor_status"
 }
 
-agent="${DOTAGENT_AGENT:-$(detect_agent_from_environment || detect_agent_from_parents)}"
+# agy's prompt filename identifies the caller even in a tmux server which
+# inherited CODEX_THREAD_ID from a previous session.
+case "${1##*/}" in
+    jetski-prompt-?*.txt) agent=agy ;;
+    *) agent="${DOTAGENT_AGENT:-$(detect_agent_from_environment || detect_agent_from_parents)}" ;;
+esac
 
 case "$agent" in
+    agy)
+        export DOTAGENT_EDITOR_PROMPT="${DOTAGENT_EDITOR_PROMPT:-1}"
+        export DOTAGENT_AGENT=agy
+        ;;
     claude|claude-code)
         export DOTAGENT_EDITOR_PROMPT="${DOTAGENT_EDITOR_PROMPT:-1}"
         export DOTAGENT_AGENT="claude"

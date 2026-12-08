@@ -24,6 +24,7 @@ class NvimAgentTest(unittest.TestCase):
             r"""
             #!/usr/bin/env python3
             import os
+            from pathlib import Path
             import subprocess
             import sys
             import time
@@ -40,7 +41,12 @@ class NvimAgentTest(unittest.TestCase):
             elif command == "display-message":
                 # Let the editor publish its status after the parent checks the
                 # empty file, then report that tmux has already removed the pane.
-                time.sleep(0.15)
+                if sys.argv[-1] == "#{pane_id}":
+                    for _ in range(200):
+                        files = Path(os.environ["TMPDIR"]).glob("nvim-agent-status.*")
+                        if any(p.stat().st_size for p in files if ".tmp." not in p.name):
+                            break
+                        time.sleep(0.01)
             else:
                 sys.exit(f"unexpected tmux command: {command}")
             """,
@@ -73,6 +79,7 @@ class NvimAgentTest(unittest.TestCase):
                 "PATH": f"{self.bin_dir}:{env['PATH']}",
                 "TMUX": "/tmp/fake-tmux,1,0",
                 "TMUX_PANE": "%1",
+                "TMPDIR": str(self.root),
                 "DOTAGENT_AGENT": "codex",
                 "NVIM_AGENT_LAYOUT": "right",
                 "NVIM_AGENT_NVIM": str(self.editor),

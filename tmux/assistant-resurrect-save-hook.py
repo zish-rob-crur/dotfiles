@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from functools import lru_cache
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -50,6 +51,8 @@ def command_name(command: str) -> str:
 
 def assistant_tool(command: str) -> str:
     name = command_name(command)
+    if name == "agy":
+        return "agy"
     if name == "codex" or name.startswith("codex-"):
         return "codex"
     if name == "claude" or name.startswith("claude-"):
@@ -263,6 +266,8 @@ def words_tool(words: list[str]) -> str:
     if not words:
         return ""
     name = Path(words[0]).name
+    if name == "agy":
+        return "agy"
     if name == "codex" or name.startswith("codex-"):
         return "codex"
     if name == "claude" or name.startswith("claude-"):
@@ -462,7 +467,62 @@ def fallback_shell_command() -> str:
     return f"exec {shlex.quote(shell)} -l"
 
 
-def rewrite_pane_line(parts: list[str], delay: float = 0) -> Optional[str]:
+@lru_cache(maxsize=1)
+def agy_live_conversations() -> dict[str, set[str]]:
+    # A pane option may outlive the process that set it. agy keeps its active
+    # conversation's brain directory open, including after an in-app switch.
+    root = str(Path.home() / ".gemini/antigravity-cli/brain") + "/"
+    found: dict[str, set[str]] = {}
+    try:
+        scan = subprocess.run(["lsof", "-nP", "-c", "/^agy$/", "-Fpn"],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return found
+    pid = ""
+    for line in scan.stdout.splitlines():
+        if line.startswith("p"):
+            pid = line[1:]
+        elif pid and line.startswith("n" + root):
+            ident = line[1 + len(root):].split("/", 1)[0]
+            if is_uuid(ident):
+                found.setdefault(pid, set()).add(ident)
+    return found
+
+
+def agy_restore_command(pane, children, delay):
+    if pane.get("command") != "agy":
+        return fallback_shell_command()
+    pid, words = current_assistant_process(pane, "agy", children)
+    ids = agy_live_conversations().get(pid, set())
+    if not ids:
+        return fallback_shell_command()
+    ident = tmux(["show-options", "-pqv", "-t", pane["pane_id"], "@agy-conversation"])
+    if ident not in ids:
+        if ident or len(ids) != 1:
+            return fallback_shell_command()
+        ident = next(iter(ids))
+    db = Path.home() / ".gemini/antigravity-cli/conversations" / (ident + ".db")
+    if not db.is_file():
+        return fallback_shell_command()
+    # Restore startup modes, never replay an initial prompt or a subcommand.
+    args = []
+    options = iter(words[1:])
+    for arg in options:
+        if arg in {"--sandbox", "--dangerously-skip-permissions"}:
+            args.append(arg)
+        elif arg.partition("=")[0] in {"--mode", "--model", "--effort"}:
+            key, sep, value = arg.partition("=")
+            value = value if sep else next(options, "")
+            if value and not value.startswith("-"):
+                args.append(key + "=" + value)
+    return shell_command(["agy", *args, "--conversation=" + ident], pane["path"], "agy", delay)
+
+
+def rewrite_pane_line(
+    parts: list[str],
+    delay: float = 0,
+    children: Optional[dict[str, list[tuple[str, str]]]] = None,
+) -> Optional[str]:
     if not valid_pane_parts(parts):
         return None
 
@@ -486,10 +546,17 @@ def rewrite_pane_line(parts: list[str], delay: float = 0) -> Optional[str]:
     except (OSError, subprocess.CalledProcessError):
         pane = {}
 
+    if tool == "agy":
+        if children is None:
+            children = children_by_parent(process_rows())
+        updated[10] = ":" + agy_restore_command(pane, children, delay)
+        return "\t".join(updated)
+
     session_id = ""
     verified_words = [tool]
     if pane and pane_tool(pane) == tool:
-        children = children_by_parent(process_rows())
+        if children is None:
+            children = children_by_parent(process_rows())
         process_pid, exact_words = current_assistant_process(pane, tool, children)
         process_start: Optional[float] = None
         if process_pid:
@@ -576,9 +643,21 @@ def rewrite_file(path: Path) -> None:
     rewritten: list[str] = []
     slot = 0
     interval = start_interval()
+    cached_children: Optional[dict[str, list[tuple[str, str]]]] = None
     for line in original.splitlines():
         parts = line.split("\t")
-        replacement = rewrite_pane_line(parts, delay=slot * interval)
+        if (
+            cached_children is None
+            and valid_pane_parts(parts)
+            and (
+                pane_tool({"command": parts[9], "title": parts[6]})
+                or assistant_tool(parts[10][1:])
+            )
+        ):
+            cached_children = children_by_parent(process_rows())
+        replacement = rewrite_pane_line(
+            parts, delay=slot * interval, children=cached_children
+        )
         if valid_pane_parts(parts) and ' -lic ' in (replacement or line).split('\t')[10]:
             slot += 1
         if replacement is None:

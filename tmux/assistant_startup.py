@@ -16,7 +16,7 @@ def start_interval():
 
 
 def shell_command(words, cwd, tool, delay=0):
-    if tool not in {'codex', 'claude'}:
+    if tool not in {'codex', 'claude', 'agy'}:
         raise ValueError('Unsupported assistant')
     shell = os.environ.get('SHELL', '')
     if Path(shell).name not in {'bash', 'zsh'} or not Path(shell).is_file():

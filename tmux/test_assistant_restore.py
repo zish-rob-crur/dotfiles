@@ -120,6 +120,29 @@ def verified_hook_process(words: list[str], tool: str = "codex"):
         yield info
 
 
+class AgyRestoreTests(unittest.TestCase):
+    def test_hook_selects_current_conversation_and_prompt_is_not_replayed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / ".gemini/antigravity-cli/conversations" / (SESSION_ID + ".db")
+            database.parent.mkdir(parents=True)
+            database.touch()
+            with (
+                mock.patch.object(Path, "home", return_value=Path(directory)),
+                mock.patch.object(RESURRECT, "current_assistant_process", return_value=(
+                    "100", ["agy", "--mode=plan", "--prompt", "old task"])),
+                mock.patch.object(RESURRECT, "agy_live_conversations", return_value={
+                    "100": {SESSION_ID, OTHER_ID}}),
+                mock.patch.object(RESURRECT, "tmux", return_value=SESSION_ID) as option,
+            ):
+                command = RESURRECT.agy_restore_command(hook_pane("agy"), {}, 0)
+                self.assertIn("--conversation=" + SESSION_ID, command)
+                self.assertIn("--mode=plan", command)
+                self.assertNotIn("old task", command)
+                option.return_value = ""
+                self.assertEqual(RESURRECT.agy_restore_command(hook_pane("agy"), {}, 0),
+                                 RESURRECT.fallback_shell_command())
+
+
 class PermissionSanitizerTests(unittest.TestCase):
     def test_codex_all_permission_forms_are_removed(self) -> None:
         words = [
@@ -1002,6 +1025,23 @@ class ResurrectSaveHookTests(unittest.TestCase):
             self.assertNotEqual(path.stat().st_ino, before_inode)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(path.read_bytes(), original)
+
+    def test_rewrite_file_queries_process_table_at_most_once_across_panes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.txt"
+            lines = [
+                "\t".join(saved_pane(f"codex resume {SESSION_ID}")),
+                "\t".join(saved_pane(f"claude --resume {OTHER_ID}", pane_command="claude")),
+            ]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            with (
+                mock.patch.object(RESURRECT, "pane_info_for_target", side_effect=[hook_pane("codex"), hook_pane("claude")]),
+                mock.patch.object(RESURRECT, "process_rows", return_value=[]) as ps_mock,
+                mock.patch.object(RESURRECT, "process_argv", return_value=[]),
+                mock.patch.object(RESURRECT, "direct_assistant_child_start_epoch", return_value=None),
+            ):
+                RESURRECT.rewrite_file(path)
+            self.assertEqual(ps_mock.call_count, 1)
 
 
 if __name__ == "__main__":
