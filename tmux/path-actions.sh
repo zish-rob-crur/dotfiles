@@ -219,7 +219,7 @@ clean = re.sub(r"[ \t]*\r?\n[ \t]*", "", raw).rstrip("/")
 if not clean:
     sys.exit(1)
 
-pattern = re.compile(re.escape(clean) + r"(/?)[ \t│┃╎╏▐▍⌄^]*\r?\n[ \t]*([A-Za-z0-9._-]+(?:[ /][A-Za-z0-9._-]+)*)")
+pattern = re.compile(re.escape(clean) + r"(/?)[ \t│┃╎╏▐▍⌄^]*\r?\n[ \t]*([\w.·-]+(?:[ /]+[\w.·-]+)*)")
 for m in pattern.finditer(pane_text):
     sep, tail = m.group(1), m.group(2)
     candidates = [f"{clean}/{tail}", f"{clean} {tail}", f"{clean}{tail}"] if not sep else [f"{clean}/{tail}", f"{clean}{tail}"]

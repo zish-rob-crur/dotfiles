@@ -22,7 +22,7 @@ class PathActionsTests(unittest.TestCase):
         self._write_exe('tmux', """#!/usr/bin/env bash
 printf 'tmux %s\\n' "$*" >> "$TEST_LOG"
 case "$1" in
-  load-buffer) cat >> "$TEST_LOG.buf" ;;
+  load-buffer) cat > "$TEST_LOG.buf" ;;
   display-message) printf '@9\\n' ;;
   list-clients) printf '%%5 main /dev/ttys001\\n' ;;
   list-panes)
@@ -89,6 +89,28 @@ printf 'open %s\\n' "$*" >> "$TEST_LOG"
         self.assertIn('run-shell -b -d 0.08', self.log.read_text())
         self.assertIn('--open-popup', self.log.read_text())
 
+    def test_fastcopy_selects_and_copies_path_with_wrapped_extension(self):
+        config = SCRIPT.with_name('.tmux.conf').read_text().splitlines()
+        prefix = "set-option -g @fastcopy-regex-path '"
+        regex = next(line for line in config if line.startswith(prefix))[len(prefix):-1]
+        for folder, filename in [('delivery', 'changes.html'), ('runs/本次报告/qa', 'review.md')]:
+            with self.subTest(filename=filename):
+                target = Path(folder) / filename
+                disk_path = Path(self.tmp.name) / target
+                disk_path.parent.mkdir(parents=True)
+                disk_path.touch()
+                wrapped = f'{target.with_suffix("")}.\n  {target.suffix[1:]}'
+                pane = f'  报告文件：{wrapped}    \n  • 下一项\n'
+                match = subprocess.run(['rg', '-Uo', '--replace', '$1', '--', regex],
+                                       input=pane, text=True, capture_output=True, check=True)
+                selected = match.stdout.removesuffix('\n')
+                self.assertEqual(selected, wrapped)
+                subprocess.run(['bash', str(SCRIPT), '--fastcopy'], input=selected,
+                               text=True, check=True, cwd=self.tmp.name,
+                               env=self._env(FASTCOPY_TARGET_PANE_ID='%5'))
+                self.assertEqual(Path(f'{self.log}.buf').read_text(), str(target))
+                self.assertIn('--open-popup', self.log.read_text())
+
     def test_fastcopy_recovers_wrapped_tail_from_capture_pane(self):
         docs = Path(self.tmp.name) / 'services' / 'calle-evals' / 'docs'
         docs.mkdir(parents=True)
@@ -101,6 +123,17 @@ printf 'open %s\\n' "$*" >> "$TEST_LOG"
                        env=self._env(FASTCOPY_TARGET_PANE_ID='%5'))
         self.assertEqual(Path(f'{self.log}.buf').read_text(), str(target))
         self.assertIn(str(target), self.log.read_text())
+
+    def test_fastcopy_recovers_wrapped_unicode_filename(self):
+        folder = Path(self.tmp.name) / '2026 Q3 Agent Engineer'
+        folder.mkdir()
+        target = folder / 'Take-home-Goal Mode Coding Agent · 对外版.md'
+        target.touch()
+        self.captured = f'({folder}/   ⌄\n{target.name})'
+        subprocess.run(['bash', str(SCRIPT), '--fastcopy'], input=str(folder),
+                       text=True, check=True, cwd=self.tmp.name,
+                       env=self._env(FASTCOPY_TARGET_PANE_ID='%5'))
+        self.assertEqual(Path(f'{self.log}.buf').read_text(), str(target))
 
     def test_default_choice_without_nvim_pane_splits_largest_pane_smartly(self):
         target = Path(self.tmp.name) / 'note.md'
