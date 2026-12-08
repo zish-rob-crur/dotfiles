@@ -10,6 +10,11 @@ require("remote_image_paste").start()
 require("ghostty_layout").start()
 require("theme_sync").start()
 
+local local_init = hs.configdir .. "/local_init.lua"
+if hs.fs.attributes(local_init, "mode") == "file" then
+  dofile(local_init)
+end
+
 hs.autoLaunch(true)
 
 return edit_anywhere
