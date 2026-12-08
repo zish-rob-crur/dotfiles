@@ -7,6 +7,7 @@ require("agent_preview").start()
 require("scratchpad").start()
 require("remote_image_paste").start()
 
+require("ghostty_layout").start()
 require("theme_sync").start()
 
 hs.autoLaunch(true)

@@ -169,6 +169,8 @@ link_path "${DOTFILES_REPO}/hammerspoon/task_board.lua" "${HOME}/.hammerspoon/ta
 link_path "${DOTFILES_REPO}/hammerspoon/agent_preview.lua" "${HOME}/.hammerspoon/agent_preview.lua"
 ensure_mode 755 "${DOTFILES_REPO}/tmux/agent_preview.py"
 link_path "${DOTFILES_REPO}/hammerspoon/neovide_window.lua" "${HOME}/.hammerspoon/neovide_window.lua"
+link_path "${DOTFILES_REPO}/hammerspoon/ghostty_layout.lua" "${HOME}/.hammerspoon/ghostty_layout.lua"
+link_path "${DOTFILES_REPO}/hammerspoon/ghostty_layout_windows.py" "${HOME}/.hammerspoon/ghostty_layout_windows.py"
 link_path "${DOTFILES_REPO}/hammerspoon/theme_sync.lua" "${HOME}/.hammerspoon/theme_sync.lua"
 ensure_mode 755 "${DOTFILES_REPO}/scripts/theme-mode.sh"
 link_path "${DOTFILES_REPO}/hammerspoon/scratchpad.lua" "${HOME}/.hammerspoon/scratchpad.lua"
