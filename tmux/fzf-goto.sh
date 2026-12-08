@@ -48,10 +48,10 @@ fi
 hl='cyan:reverse:bold'
 if defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark; then
   theme=dark
-  colors="dark,hl:$hl,hl+:$hl,current-bg:#3d484d"
+  colors="dark,hl:$hl,hl+:$hl,current-bg:#384348"
 else
   theme=light
-  colors="light,hl:$hl,hl+:$hl,current-bg:#dde4ea"
+  colors="light,hl:$hl,hl+:$hl,current-bg:#d0d7de"
 fi
 state_dir="$(mktemp -d -t goto-pins)"
 trap 'rm -rf "$state_dir"' EXIT

@@ -5,25 +5,23 @@ font-size = 16
 window-padding-y = 1
 window-padding-balance = true
 
-# Theme: auto light/dark
-theme = dark:Everforest Dark Hard,light:GitHub Light Default
+# Theme: auto light/dark (both High Contrast / glare-resistant)
+theme = dark:Everforest Dark Hard,light:GitHub Light High Contrast
+minimum-contrast = 3.5
+font-thicken = true
+font-thicken-strength = 180
 
 # Background
 background-opacity = 1
 background-blur = 0
 background-opacity-cells = false
 
-# Split focus（让当前分栏更突出）
-# 取值范围 0.15 ~ 1，越小未聚焦分栏越“暗”
-unfocused-split-opacity = 0.70
+# Split focus（窗边/低亮度副屏不压暗未聚焦分栏，保持全屏清晰）
+unfocused-split-opacity = 1
 # 可选：自定义分割线颜色（不设置则由 Ghostty/主题自动选择）
 # split-divider-color = #403e3c
 # Ghostty 1.3：在 zoom 状态下切换分栏时保持 zoom
 split-preserve-zoom = navigation
-
-# Unfocused mute（只“柔化”未聚焦分栏；当前分栏完全不改色）
-custom-shader = shaders/unfocused_mute.glsl
-custom-shader-animation = false
 
 cursor-style = "block"
 # 如果你希望 prompt 也保持 block，可改成 no-cursor：

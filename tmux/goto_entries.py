@@ -35,7 +35,7 @@ DIM, RESET, CYAN, BOLD, NOBOLD = "\033[2m", "\033[0m", "\033[36m", "\033[1m", "\
 # Pane text sits well below the bold window names. A fixed grey, not dim: the
 # popup dims unmatched lines, and dim on dim would hide which panes matched.
 # fzf-goto.sh passes the macOS appearance in GOTO_THEME.
-MUTED = "\033[38;2;140;149;159m" if os.environ.get("GOTO_THEME") == "light" else "\033[38;2;122;132;120m"
+MUTED = "\033[38;2;75;83;93m" if os.environ.get("GOTO_THEME") == "light" else "\033[38;2;166;176;160m"
 SHELLS = {"zsh", "bash", "fish", "sh"}
 STATE_GLYPHS = (("●", "\033[34m●"), ("◆", "\033[33m◆"), ("󰄬", "\033[32m✓"), ("×", "\033[31m×"))
 
