@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Sleep Group",
+  "version": "1.0.0",
+  "minimum_chrome_version": "137",
+  "description": "Moves ungrouped sleeping tabs into 💤 Sleep in each window and leaves existing groups intact.",
+  "permissions": [
+    "tabGroups"
+  ],
+  "incognito": "not_allowed",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
