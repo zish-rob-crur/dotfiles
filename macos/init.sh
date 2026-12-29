@@ -65,10 +65,6 @@ install_brew_packages() {
     brew install "${packages[@]}"
 }
 
-install_cargo_tools() {
-    "${DOTFILES_DIR}/scripts/install_cargo_tools.sh"
-}
-
 install_tpm() {
     if [ -d "${TPM_DIR}" ]; then
         echo "TPM already installed: ${TPM_DIR}"
@@ -98,7 +94,6 @@ if ! command -v brew >/dev/null 2>&1; then
 fi
 
 install_brew_packages
-install_cargo_tools
 
 git -C "${DOTFILES_DIR}" submodule update --init --recursive
 "${DOTFILES_DIR}/scripts/install_zish_skills.sh"
@@ -124,7 +119,6 @@ python3 "${DOTFILES_DIR}/tmux/agy-hook.py" --install
 link_path "${DOTFILES_DIR}/fzf_scripts/ssh-fzf.sh" "${HOME}/.local/bin/ssh-fzf"
 ensure_executable "${DOTFILES_DIR}/btop/auto-theme.sh"
 ensure_executable "${DOTFILES_DIR}/tmux/assistant-launcher.sh"
-ensure_executable "${DOTFILES_DIR}/tmux/assistant-spymux.sh"
 ensure_executable "${DOTFILES_DIR}/tmux/restart-assistant-panes.py"
 
 "${DOTFILES_DIR}/scripts/install_edit_anywhere.sh" --dotfiles-repo "${DOTFILES_DIR}"

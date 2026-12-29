@@ -17,17 +17,15 @@ scripts/bootstrap_dotfiles.sh --mode init
 
 This links the managed dotfiles, installs TPM, links AstroNvim from
 `~/GithubRepos/zish-rob-crur/AstroNvim`, installs the macOS package list from
-`Brewfile`, installs the default Node version through `nvm`, and installs
-default Cargo tools such as `spymux`. On macOS it also rebuilds and installs
-the custom status font. `--skip-brew` requires `uv` to be installed already.
+`Brewfile`, and installs the default Node version through `nvm`. On macOS it
+also rebuilds and installs the custom status font. `--skip-brew` requires `uv`
+to be installed already.
 
 For package-only refreshes:
 
 ```shell
 scripts/install_brewfile_parallel.sh Brewfile
 ```
-
-This also installs the default Cargo tools after Rust is available.
 
 ## oh my zsh
 
@@ -47,6 +45,13 @@ ln -s ~/GithubRepos/dotfiles/.vimrc .vimrc
 ```shell
 ln -s ~/GithubRepos/zish-rob-crur/AstroNvim ~/.config/nvim
 ```
+
+## Chrome auto-discard
+
+The [Auto Tab Discard preset](chrome/auto-tab-discard.json) applies a 30-minute
+background timer to selected reading URLs. In each Chrome profile, export your
+current Auto Tab Discard settings before using **Options → Import** to load
+the JSON. Import replaces the existing settings. Bootstrap skips this step.
 
 ## Ghostty
 
@@ -79,15 +84,94 @@ configuration after installing an updated font; restart Ghostty if it retains th
 
 ## tmux
 
-Codex and Claude panes expose a compact window badge in the tmux status bar:
+### Daily terminal shortcuts
+
+Press `Ctrl+b`, release it, then use the key in the table.
+Uppercase letters require Shift.
+
+| Key | Action |
+| --- | --- |
+| `h` | Read a snapshot of scrollback in a clean, read-only Neovim popup. Use `/`, `n`, `V`, `y`, `gd` (file under cursor) and `q`. |
+| `Space` | Open or hide a persistent shell for this tmux window. Repeat `Ctrl+b Space` inside to detach. Use `exit` to end only the selected shell. |
+| `S` | Open a disposable shell. |
+| `Ctrl+h` / `Ctrl+l` | Go back or forward through focused panes in this tmux group. History retains up to 100 visits and skips closed panes. |
+| `X` | Exchange the current secondary view with `main-1`. From main, swap with the last peer (initially `side-top`). Use `F` and search for Swap to choose a pair. |
+| `f` | Fastcopy a path. Choose **new buffer in current nvim** to open the file in the same tmux window’s editor. The [worktree] prefix shows the current editor’s working tree or, for a new pane or window, the selected file’s working tree. Existing buffers are reused. Use `Space Space` in AstroNvim to switch back. |
+| `C` | Search references in the visible pane and 150 recent lines, followed by files. Select a file, `path:line:column`, Python traceback, URL, localhost port, commit or GitLab `!123`. |
+| `Ctrl+y` | Copy the last complete zsh command output. Empty output leaves the clipboard unchanged. |
+| `W` | Choose output, command, or both. |
+| `Enter` | Toggle focus mode. It hides the session status and window pane headers, zooms the active pane and restores prior settings on exit or window switch. |
+
+The popup shell runs on a separate tmux socket and stays outside the regular
+session group and restore snapshots. Its initial directory is the invoking
+pane's directory. Inside the popup, press `Ctrl+b c` to add a shell in the
+current directory, `Ctrl+b 1` or `Ctrl+b 2` to select by number, and
+`Ctrl+b n` or `Ctrl+b p` to cycle. Hiding the popup keeps all shells running.
+Each outer window starts with one popup shell. All its panes share the same popup, even across directories and Git worktrees. Renumbering the window preserves its popup.
+
+### Background services in the window popup
+
+Agents can launch a foreground process in its own detached popup window.
+From the service directory inside the worktree, run
+
+```sh
+popup-service list
+popup-service start web -- npm run dev
+popup-service logs web -n 60
+popup-service stop web
+```
+
+Use `Ctrl+b Space` in the originating tmux window to open the popup, then `Ctrl+b w`
+to choose a window named `svc-web` or similar. The popup stays hidden until
+you open it. Starting a service preserves the current window in both tmux
+servers. The service runs in the directory where the command was launched.
+Service names are unique per outer window. If an agent lacks a valid
+`TMUX_PANE`, specify the origin explicitly, e.g. `popup-service --pane %690 list`.
+Inspect the logs and check the app's URL to verify readiness.
+A running name cannot be reused. Stop sends Ctrl+C to the managed pane.
+When the command exits or receives Ctrl+C, its tab becomes an interactive
+login zsh in the launch directory. The tab keeps its scrollback and is
+renamed to `zsh-NAME`. The service is marked `exited` and its log ends at
+the handoff to zsh. Restarting the same name opens a new detached tab.
+The previous shell remains yours until you type `exit`. Use a project
+launcher that loads its own environment. The caller's
+working directory and PATH are passed through, while other variables come
+from the popup session. These processes survive hiding the popup, but do
+not automatically resume after reboot.
+
+Command copying uses tmux 3.8 grid flags and Powerlevel10k OSC 133 marks.
+Start a new interactive zsh for these marks. In vi copy mode, `[` and `]`
+jump between marked prompts. Command text is recovered from the grid and
+checked against the last command's length and SHA-256 digest. For multiline
+commands, leading spaces, truncated output or full-screen TUIs, use `h`.
+The snapshot contains only the rows still available in tmux.
+
+The Ghostty layout watcher keeps `main-1` and `kite` available across `laptop`,
+`office`, and `home` modes, using 15 pt on the MacBook display and for `kite`,
+and 16 pt on all other external display views.
+In `F`, search for Presentation (20 pt) or Restore screen font.
+Only managed Ghostty terminals are targeted. Applying a layout resets the size.
+
+### Agent status
+
+Codex, Claude and agy panes share compact window badges in the tmux status bar:
 
 - blue `●`: working
 - yellow `◆`: waiting for input or approval
 - green `󰄬`: finished and not yet viewed
 - red `×`: errored
 
-One background refresher runs per tmux server and checks pane titles plus the
-bottom of the visible TUI every two seconds. Session-group aliases are deduped
+Each window shows all active states, with counts for repeated states. For example,
+`●2 󰄬` means two agents are running and one has an unread reply.
+
+- `<prefix> A` jumps to another pane, prioritizing waiting, then errors, then
+  unread completions. Within a priority, the oldest observed state wins.
+- `<prefix> m` lists pending panes, including the current one, grouped by window.
+- `<prefix> U` lists unread completions. Enter on a window targets a completed
+  pane even when another agent is still running there.
+
+One background refresher runs per tmux server and checks pane titles, agy hooks
+and the bottom of the visible TUI every few seconds. Session-group aliases are deduped
 by physical window/pane ID. Finished is acknowledged only after its pane is
 selected in a focused tmux client; acknowledgment clears `unread` without
 deleting the conversation ID used for recovery.
@@ -161,8 +245,7 @@ ln -s ~/GithubRepos/dotfiles/tmux/.tmux.conf .tmux.conf
 tmux
 <Ctrl-b> + I (install plugins)
 <Ctrl-b> + r (reload tmux)
-<Ctrl-b> + Tab (open extrakto)
-<Ctrl-b> + e (open treemux sidebar)
+<Ctrl-b> + f (pick a visible path/URL with fastcopy)
 <Ctrl-b> + C (pick a path, then copy it or open it in a new tmux pane/window with nvim)
 ```
 
@@ -215,7 +298,9 @@ def
 ### Pin active tmux windows
 
 - `<prefix> Ctrl+p`: pin or unpin the current window; its window number is underlined in the status bar.
-- `<prefix> g` (or `w`): the original fzf window/pane tree. `Ctrl+S` cycles
+- `<prefix> w` searches panes in the current Git repository across linked worktrees.
+  Outside Git, it matches the same working directory. Filters stay within this scope.
+- `<prefix> g` searches the full session. `Ctrl+S` cycles
   `All → Pinned → Working → Completed`; the prompt names the current view.
   Search stays within that view; switching views keeps the query. `↑`/`↓` select windows,
   `Tab`/`Shift+Tab` cycle panes, and `Alt+p` toggles pin without closing the picker.
@@ -227,17 +312,15 @@ def
 A pin change keeps the popup open, the query and the selection. Pins belong to the
 window, survive renaming and client detach/attach, and are shared by linked
 sessions. tmux-resurrect's save and restore carry them across a server restart
-(`~/.local/share/tmux/focus-pins.tsv`). These pins are independent of Task Board's
-Markdown task pins.
+(`~/.local/share/tmux/focus-pins.tsv`).
 
 ### Search tmux actions
 
 `<prefix> F` opens the command palette directly. Type `pin`, `restart`, `codex`
 or `claude` and press Enter. Restart actions cover all sessions in the current
 server and require a `y` confirmation because they interrupt running agents.
-Escape cancels. The former `<prefix> A` direct restart binding is removed.
-Choose `Browse tmux commands, keybindings and sessions` for the original tmux-fzf
-browser. `<prefix> :` still opens the native tmux command prompt.
+Escape cancels. Batch restart is only available from the palette.
+`<prefix> :` still opens the native tmux command prompt.
 
 ### Antigravity CLI (`agy`)
 
@@ -245,8 +328,7 @@ browser. `<prefix> :` still opens the native tmux command prompt.
 font on macOS and merge the agy lifecycle hooks. Re-running them preserves
 existing hooks and skips an unchanged configuration.
 
-`agy` panes have a custom pixel Antigravity glyph (`U+E010`) in Codex Status Symbols and participate in Task Board
-summaries and window search. Install the lifecycle integration with:
+`agy` panes have a custom pixel Antigravity glyph (`U+E010`) in Codex Status Symbols and participate in window search. Install the lifecycle integration with:
 
 ```sh
 python3 tmux/agy-hook.py --install

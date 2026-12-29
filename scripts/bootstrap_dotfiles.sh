@@ -73,7 +73,7 @@ ensure_git_repo() {
     local remote="$2"
     local label="$3"
 
-    if [ -d "${repo}" ] && [ ! -d "${repo}/.git" ]; then
+    if [ -d "${repo}" ] && [ ! -d "${repo}/.git" ] && [ ! -f "${repo}/.git" ]; then
         echo "Refusing to use non-git ${label} path: ${repo}" >&2
         exit 1
     fi
@@ -224,6 +224,7 @@ link_path "${DOTFILES_REPO}/tmux/.tmux.conf" "${HOME}/.tmux.conf"
 link_path "${DOTFILES_REPO}/alacritty/alacritty.toml" "${HOME}/.config/alacritty/alacritty.toml"
 link_path "${DOTFILES_REPO}/btop/themes" "${HOME}/.config/btop/themes"
 link_path "${DOTFILES_REPO}/bin/nvim-agent" "${HOME}/.local/bin/nvim-agent"
+link_path "${DOTFILES_REPO}/bin/popup-service" "${HOME}/.local/bin/popup-service"
 link_path "${DOTFILES_REPO}/fzf_scripts/ssh-fzf.sh" "${HOME}/.local/bin/ssh-fzf"
 link_path "${DOTFILES_REPO}/.agents/AGENTS.md" "${HOME}/.codex/AGENTS.md"
 link_path "${DOTFILES_REPO}/.agents/AGENTS.md" "${HOME}/.claude/CLAUDE.md"
@@ -231,9 +232,7 @@ link_path "${DOTFILES_REPO}/.agents/AGENTS.md" "${HOME}/.gemini/GEMINI.md"
 DRY_RUN="$DRY_RUN" "${DOTFILES_REPO}/scripts/install_zish_skills.sh"
 ensure_executable "${DOTFILES_REPO}/btop/auto-theme.sh"
 ensure_executable "${DOTFILES_REPO}/tmux/assistant-launcher.sh"
-ensure_executable "${DOTFILES_REPO}/tmux/assistant-spymux.sh"
 ensure_executable "${DOTFILES_REPO}/tmux/restart-assistant-panes.py"
-ensure_executable "${DOTFILES_REPO}/tmux/agent_preview.py"
 
 if [ "$(uname -s)" = "Darwin" ]; then
     link_path "${DOTFILES_REPO}/ghostty/config" "${HOME}/.config/ghostty/config"

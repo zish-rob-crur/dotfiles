@@ -53,12 +53,7 @@ install_casks_parallel() {
         ' "${BREW}" {}
 }
 
-install_cargo_tools() {
-    "${SCRIPT_DIR}/install_cargo_tools.sh"
-}
-
 "${BREW}" update
 install_taps
 install_formulae
 install_casks_parallel
-install_cargo_tools

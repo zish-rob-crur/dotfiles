@@ -165,9 +165,7 @@ done
 link_path "${DOTFILES_REPO}/edit-anywhere/nvim" "${HOME}/.local/share/edit-anywhere/nvim"
 link_path "${DOTFILES_REPO}/hammerspoon/init.lua" "${HOME}/.hammerspoon/init.lua"
 link_path "${DOTFILES_REPO}/hammerspoon/edit_anywhere.lua" "${HOME}/.hammerspoon/edit_anywhere.lua"
-link_path "${DOTFILES_REPO}/hammerspoon/task_board.lua" "${HOME}/.hammerspoon/task_board.lua"
-link_path "${DOTFILES_REPO}/hammerspoon/agent_preview.lua" "${HOME}/.hammerspoon/agent_preview.lua"
-ensure_mode 755 "${DOTFILES_REPO}/tmux/agent_preview.py"
+[[ ! -L "${HOME}/.hammerspoon/agent_preview.lua" ]] || run rm "${HOME}/.hammerspoon/agent_preview.lua"
 link_path "${DOTFILES_REPO}/hammerspoon/neovide_window.lua" "${HOME}/.hammerspoon/neovide_window.lua"
 link_path "${DOTFILES_REPO}/hammerspoon/ghostty_layout.lua" "${HOME}/.hammerspoon/ghostty_layout.lua"
 link_path "${DOTFILES_REPO}/hammerspoon/ghostty_layout_windows.py" "${HOME}/.hammerspoon/ghostty_layout_windows.py"
@@ -175,8 +173,14 @@ link_path "${DOTFILES_REPO}/hammerspoon/theme_sync.lua" "${HOME}/.hammerspoon/th
 ensure_mode 755 "${DOTFILES_REPO}/scripts/theme-mode.sh"
 link_path "${DOTFILES_REPO}/hammerspoon/scratchpad.lua" "${HOME}/.hammerspoon/scratchpad.lua"
 link_path "${DOTFILES_REPO}/hammerspoon/remote_image_paste.lua" "${HOME}/.hammerspoon/remote_image_paste.lua"
-link_path "${DOTFILES_REPO}/tmux/todo_notes.py" "${HOME}/.local/bin/todo-notes"
-link_path "${DOTFILES_REPO}/.agents/skills/todo" "${HOME}/.agents/skills/todo"
+for stale in \
+  "${HOME}/.local/bin/todo-notes" \
+  "${HOME}/.local/bin/focus-notes" \
+  "${HOME}/.agents/skills/todo" \
+  "${HOME}/.claude/skills/todo" \
+  "${HOME}/.gemini/antigravity-cli/skills/todo"; do
+  [[ ! -L "$stale" ]] || run rm "$stale"
+done
 
 found_bin=0
 for source in "${DOTFILES_REPO}"/bin/edit-anywhere-*; do
@@ -189,14 +193,6 @@ done
 [[ ! -L "${HOME}/.local/bin/edit-anywhere-spawn" ]] || run rm "${HOME}/.local/bin/edit-anywhere-spawn"
 
 compile_ocr
-
-if [[ "$(uname -s)" == "Darwin" ]]; then
-  if (( DRY_RUN )); then
-    DOTFILES_REPO="$DOTFILES_REPO" /bin/bash "${DOTFILES_REPO}/scripts/install_task_board.sh" --dry-run
-  else
-    DOTFILES_REPO="$DOTFILES_REPO" /bin/bash "${DOTFILES_REPO}/scripts/install_task_board.sh"
-  fi
-fi
 
 log "Installed from ${DOTFILES_REPO}"
 if (( DRY_RUN )); then

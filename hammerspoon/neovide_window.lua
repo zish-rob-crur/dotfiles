@@ -1,6 +1,6 @@
 -- Open files in a Neovide window that Hammerspoon launches and therefore can
 -- find again (by pid: Neovide's title is not distinctive), place and focus.
--- One window per key: task_board uses "todos", scratchpad uses "scratch".
+-- One window per key: scratchpad uses "scratch".
 local M = {}
 
 local HOME = assert(os.getenv("HOME"), "HOME is required")

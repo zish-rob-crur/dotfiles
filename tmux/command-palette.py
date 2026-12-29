@@ -8,31 +8,32 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent
 ACTIONS = [
-    ('preview-unread', '󰄬  Preview unread agent responses (HUD)'),
     ('completed-list', '  Browse completed agent windows'),
     ('ack-all', '󰎟  Mark all completed agents as read'),
     ('pin', '󰐃  Pin / Unpin current window'),
+    ('presentation', 'Presentation font 20pt in this Ghostty terminal'),
+    ('normal', 'Restore screen font in this Ghostty terminal'),
     ('toggle-theme', '󰔎  Toggle Light / Dark theme (glare / night)'),
     ('auto-theme', '󰖨  Enable automatic day / night theme'),
     ('restart-all', '  Restart all agents — Codex + Claude, all sessions'),
     ('restart-codex', '  Restart Codex agents — all sessions'),
     ('restart-claude', '✳  Restart Claude agents — all sessions'),
-    ('browse', '  Browse tmux commands, keybindings and sessions'),
 ]
 
 
 def dispatch(action, client, window):
-    if action == 'preview-unread':
-        subprocess.run(['/opt/homebrew/bin/hs', '-c', 'require("agent_preview").toggle_interactive()'], check=True)
-    elif action == 'completed-list':
+    if action == 'completed-list':
         command = shlex.join([
             str(ROOT / 'fzf-goto.sh'), '--view', 'completed', '--client', client, '--window-id', window,
         ])
         subprocess.run(['tmux', 'run-shell', '-b', command], check=True)
     elif action == 'ack-all':
-        subprocess.run(['python3', str(ROOT / 'agent_preview.py'), 'ack-all'], check=True)
+        subprocess.run(['python3', str(ROOT / 'assistant_completion_state.py'), '--ack-all'], check=True)
     elif action == 'pin':
         subprocess.run(['python3', str(ROOT / 'window_pin.py'), '--target', window, '--client', client], check=True)
+    elif action in ('presentation', 'normal'):
+        script = ROOT.parent / 'hammerspoon' / 'ghostty_layout_windows.py'
+        subprocess.run(['python3', str(script), action, client], check=True)
     elif action in {'toggle-theme', 'auto-theme'}:
         sub = 'toggle' if action == 'toggle-theme' else 'auto'
         script = ROOT.parent / 'scripts' / 'theme-mode.sh'
@@ -45,9 +46,6 @@ def dispatch(action, client, window):
         subprocess.run(['tmux', 'confirm-before', '-t', client, '-p',
             f'Restart {label} in ALL sessions? Running work will be interrupted. (y/n)',
             'run-shell -b ' + shlex.quote(command)], check=True)
-    elif action == 'browse':
-        subprocess.run(['tmux', 'run-shell', '-b',
-            shlex.quote(str(Path.home() / '.tmux/plugins/tmux-fzf/main.sh'))], check=True)
     else:
         raise ValueError('Unknown palette action')
 

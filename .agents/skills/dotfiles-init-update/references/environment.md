@@ -35,6 +35,7 @@
 - `~/.local/bin/edit-anywhere-quick-terminal` -> `dotfiles/bin/edit-anywhere-quick-terminal`
 - `~/.local/bin/edit-anywhere-ocr` -> `dotfiles/bin/edit-anywhere-ocr`
 - `~/.cache/edit-anywhere/edit-anywhere-ocr-bin` is compiled from the linked OCR source on macOS
+- `~/.local/bin/popup-service` -> `dotfiles/bin/popup-service`
 - `~/.local/bin/nvim-agent` -> `dotfiles/bin/nvim-agent`
 - `~/.local/bin/ssh-fzf` -> `dotfiles/fzf_scripts/ssh-fzf.sh`
 - `~/.config/nvim` -> `AstroNvim repo`
