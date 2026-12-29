@@ -142,6 +142,32 @@ class AgyRestoreTests(unittest.TestCase):
                 self.assertEqual(RESURRECT.agy_restore_command(hook_pane("agy"), {}, 0),
                                  RESURRECT.fallback_shell_command())
 
+    def test_agy_restore_deduplicates_repeated_wrapper_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / ".gemini/antigravity-cli/conversations" / (SESSION_ID + ".db")
+            database.parent.mkdir(parents=True)
+            database.touch()
+            words = [
+                "agy",
+                "--mode=accept-edits",
+                "--dangerously-skip-permissions",
+                "--mode=accept-edits",
+                "--dangerously-skip-permissions",
+                "--mode=plan",
+                "--conversation=" + SESSION_ID,
+            ]
+            with (
+                mock.patch.object(Path, "home", return_value=Path(directory)),
+                mock.patch.object(RESURRECT, "current_assistant_process", return_value=("100", words)),
+                mock.patch.object(RESURRECT, "agy_live_conversations", return_value={"100": {SESSION_ID}}),
+                mock.patch.object(RESURRECT, "tmux", return_value=SESSION_ID),
+            ):
+                command = RESURRECT.agy_restore_command(hook_pane("agy"), {}, 0)
+            self.assertEqual(command.count("--dangerously-skip-permissions"), 1)
+            self.assertEqual(command.count("--mode="), 1)
+            self.assertIn("--mode=plan", command)
+            self.assertIn("--conversation=" + SESSION_ID, command)
+
 
 class PermissionSanitizerTests(unittest.TestCase):
     def test_codex_all_permission_forms_are_removed(self) -> None:

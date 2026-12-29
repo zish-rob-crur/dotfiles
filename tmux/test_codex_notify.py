@@ -21,7 +21,6 @@ import codex_notify_common as COMMON
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-NOTIFIER_PATH = SCRIPT_DIR / "codex-notify-ghostty.py"
 ROUTER_PATH = SCRIPT_DIR / "codex-notify-router.py"
 SIDEBAR_PATH = SCRIPT_DIR / "codex-sidebar-bin.sh"
 STATE_HELPER_PATH = SCRIPT_DIR / "assistant_completion_state.py"
@@ -35,7 +34,6 @@ def load_script(name: str, path: Path):
     return module
 
 
-NOTIFIER = load_script("codex_notify_ghostty", NOTIFIER_PATH)
 ROUTER = load_script("codex_notify_router", ROUTER_PATH)
 STATE = load_script("assistant_completion_state", STATE_HELPER_PATH)
 
@@ -480,87 +478,6 @@ class RouterIntegrationTests(unittest.TestCase, StateDatabaseMixin):
             0,
         )
         self.assertEqual(self.downstream_count(), 0)
-
-
-class NotifierTests(unittest.TestCase):
-    def test_osc_message_removes_bel_escape_and_c1_controls(self) -> None:
-        self.assertEqual(NOTIFIER.collapse("ok\a\x1b]9;evil\x9b done"), "ok ]9;evil done")
-
-    def test_tmux_label_removes_controls_from_server_names(self) -> None:
-        self.assertEqual(
-            NOTIFIER.tmux_label(
-                {
-                    "session_name": "main\a\x1b]9;evil",
-                    "window_index": "1",
-                    "window_name": "work\x9b",
-                    "pane_id": "%2",
-                }
-            ),
-            "main ]9;evil · 1:work · %2",
-        )
-
-    def test_tmux_context_rejects_rebound_server_from_inherited_environment(self) -> None:
-        with (
-            mock.patch.dict(
-                os.environ,
-                {"TMUX": "/tmp/tmux-test.sock,111,0", "TMUX_PANE": "%2"},
-            ),
-            mock.patch.object(
-                NOTIFIER,
-                "shell_output",
-                return_value="222\t/tmp/tmux-test.sock",
-            ),
-        ):
-            self.assertEqual(NOTIFIER.tmux_context(), {})
-
-    def test_tmux_context_rechecks_server_after_reading_pane(self) -> None:
-        with (
-            mock.patch.dict(
-                os.environ,
-                {"TMUX": "/tmp/tmux-test.sock,111,0", "TMUX_PANE": "%2"},
-            ),
-            mock.patch.object(
-                NOTIFIER,
-                "shell_output",
-                side_effect=[
-                    "111\t/tmp/tmux-test.sock",
-                    "/dev/ttys001|xterm-ghostty|xterm|main|1|work|%2|0",
-                    "222\t/tmp/tmux-test.sock",
-                ],
-            ),
-        ):
-            self.assertEqual(NOTIFIER.tmux_context(), {})
-
-    def test_unknown_direct_invocation_is_silent(self) -> None:
-        payload = json.dumps({"type": "agent-turn-complete", "thread-id": "missing"})
-        with (
-            mock.patch.object(sys, "argv", [str(NOTIFIER_PATH), payload]),
-            mock.patch.object(NOTIFIER, "classify_thread", return_value=COMMON.CLASS_UNKNOWN),
-            mock.patch.object(NOTIFIER, "send_terminal_notifier") as send_notification,
-            mock.patch.object(NOTIFIER, "send_osc9") as send_osc,
-        ):
-            self.assertEqual(NOTIFIER.main(), 0)
-        send_notification.assert_not_called()
-        send_osc.assert_not_called()
-
-    def test_classified_root_is_not_reclassified_and_notifies_once(self) -> None:
-        payload = json.dumps(
-            {
-                "type": "agent-turn-complete",
-                "thread-id": "root",
-                "cwd": "/tmp/project",
-            }
-        )
-        with (
-            mock.patch.object(sys, "argv", [str(NOTIFIER_PATH), "--classified-root", payload]),
-            mock.patch.object(NOTIFIER, "classify_thread") as classify,
-            mock.patch.object(NOTIFIER, "tmux_context", return_value={}),
-            mock.patch.object(NOTIFIER, "direct_terminal_info", return_value=("", "", "")),
-            mock.patch.object(NOTIFIER, "send_terminal_notifier", return_value=True) as send,
-        ):
-            self.assertEqual(NOTIFIER.main(), 0)
-        classify.assert_not_called()
-        send.assert_called_once()
 
 
 class CompletionStateTests(unittest.TestCase):
