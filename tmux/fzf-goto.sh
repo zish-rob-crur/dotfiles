@@ -19,13 +19,15 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 focus_script="${script_dir}/focus-ghostty-window.sh"
 
-current_client="" current_session="" current_group="" current_window_id="" initial_view=""
+current_client="" current_session="" current_group="" current_window_id="" initial_view="" scope=all origin=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --client) current_client="${2:-}"; shift 2 ;;
     --session) current_session="${2:-}"; shift 2 ;;
     --session-group) current_group="${2:-}"; shift 2 ;;
     --window-id) current_window_id="${2:-}"; shift 2 ;;
+    --pane) origin="$2"; shift 2 ;;
+    --scope) scope="$2"; shift 2 ;;
     --view) initial_view="${2:-}"; shift 2 ;;
     *) shift ;;
   esac
@@ -40,6 +42,46 @@ if [[ -z "$current_session" || -z "$current_client" || -z "$current_window_id" ]
   current_window_id="${current_window_id:-${detected_window_id:-}}"
 fi
 [[ -n "$current_session" ]] || exit 0
+
+jump_to_selection() {
+  IFS=$'\t' read -r _type _id _display state window_id pane_id target_session target_client target_tty _index _pane_index _search <<<"$selected"
+  [[ "$target_tty" == "-" ]] && target_tty=""
+
+  # A window line carries its active pane, or the one pane it stands for, so
+  # selecting pane_id is right for both kinds of line.
+  switch_here() {
+    tmux select-pane -t "$pane_id" \; select-window -t "=${current_session}:${window_id}"
+  }
+
+  focus_ghostty() {
+    [[ -x "$focus_script" ]] || return 1
+    "$focus_script" --session "$target_session" --client "$target_client" --tty "$target_tty" \
+      --window-id "$window_id" --pane-id "$pane_id" >/dev/null 2>&1
+  }
+
+  if [[ "$key" == "ctrl-g" || "$state" != "VISIBLE" ]]; then
+    switch_here
+  elif [[ "$key" == "ctrl-o" ]]; then
+    focus_ghostty || switch_here
+  else
+    tmux select-pane -t "$pane_id" 2>/dev/null || true
+    focus_ghostty || switch_here
+  fi
+}
+
+picker=(python3 "${script_dir}/goto_entries.py" --client "$current_client"
+  --session "$current_session" --group "${current_group:-$current_session}"
+  --window-id "$current_window_id" --scope "$scope" --pane "$origin")
+if [[ "$scope" == next ]]; then
+  selected="$("${picker[@]}")"
+  if [[ -z "$selected" ]]; then
+    tmux display-message -c "$current_client" "No other agents need attention"
+    exit 0
+  fi
+  key=""
+  jump_to_selection
+  exit 0
+fi
 
 # The cursor carries the eye: the whole current line is lit and each matched character is a block of
 # the terminal's own cyan (palette 6, the Claude status line's model color), so
@@ -57,11 +99,13 @@ state_dir="$(mktemp -d -t goto-pins)"
 trap 'rm -rf "$state_dir"' EXIT
 # The theme rides in the command itself: fzf-tmux's popup, where alt-p reloads,
 # does not inherit this script's environment.
-printf -v refresh '%q ' env GOTO_THEME="$theme" python3 "${script_dir}/goto_entries.py" --client "$current_client" \
-  --session "$current_session" --group "${current_group:-$current_session}" \
-  --window-id "$current_window_id" --state-dir "$state_dir"
+printf -v refresh '%q ' env GOTO_THEME="$theme" "${picker[@]}" --state-dir "$state_dir"
 entries="$(eval "$refresh")"
-[[ -n "$entries" ]] || exit 0
+if [[ -z "$entries" ]]; then
+  tmux display-message -c "$current_client" "No matching panes ($scope)"
+  exit 0
+fi
+if [[ "$scope" != all ]]; then printf '%s' "$scope" > "$state_dir/scope"; fi
 
 popup=(-p -w 90% -h 80%)
 command -v fzf-tmux >/dev/null 2>&1 || { tmux display-message "fzf-tmux not found"; exit 0; }
@@ -101,27 +145,4 @@ key="${out%%$'\n'*}"
 selected="${out#*$'\n'}"
 [[ -n "$selected" && "$selected" != "$out" ]] || exit 0
 
-IFS=$'\t' read -r _type _id _display state window_id pane_id target_session target_client target_tty _index _pane_index _search <<<"$selected"
-[[ "$target_tty" == "-" ]] && target_tty=""
-
-# A window line carries its active pane, or the one pane it stands for, so
-# selecting pane_id is right for both kinds of line.
-switch_here() {
-  tmux select-window -t "${current_session}:${window_id}" 2>/dev/null || true
-  tmux select-pane -t "$pane_id" 2>/dev/null || true
-}
-
-focus_ghostty() {
-  [[ -x "$focus_script" ]] || return 1
-  "$focus_script" --session "$target_session" --client "$target_client" --tty "$target_tty" \
-    --window-id "$window_id" --pane-id "$pane_id" >/dev/null 2>&1
-}
-
-if [[ "$key" == "ctrl-g" || "$state" != "VISIBLE" ]]; then
-  switch_here
-elif [[ "$key" == "ctrl-o" ]]; then
-  focus_ghostty || switch_here
-else
-  tmux select-pane -t "$pane_id" 2>/dev/null || true
-  focus_ghostty || switch_here
-fi
+jump_to_selection

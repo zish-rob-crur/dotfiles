@@ -1,4 +1,4 @@
-"""Shared tmux pane helpers for window_namer.py and task-board.py."""
+"""Shared tmux pane helpers."""
 
 from __future__ import annotations
 
@@ -9,16 +9,27 @@ import subprocess
 from functools import lru_cache
 
 SPINNERS = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+RESTORE_WRAPPER_TITLE_RE = re.compile(
+    r"^(?:sleep\s+\d+(?:\.\d+)?;\s*)?exec\s+(?:/\S*/)?(?:z|ba|da|a)?sh(?:\s|$)",
+    re.IGNORECASE,
+)
 
 
 def tmux(args: list[str]) -> str:
     return subprocess.run(["tmux", *args], capture_output=True, text=True).stdout
 
 
+def is_restore_wrapper_title(title: str) -> bool:
+    """True when zsh preexec left tmux-resurrect's sleep/exec wrapper as pane_title."""
+    return bool(RESTORE_WRAPPER_TITLE_RE.match(" ".join(title.split())))
+
+
 def clean_title(title: str, path: str = "") -> str:
     """Drop spinner glyphs and titles that carry no information beyond the directory."""
     title = re.sub(r"^[\s✳⠁-⣿]+", "", title).strip()
     if not title or title.endswith("...") or title == socket.gethostname():
+        return ""
+    if is_restore_wrapper_title(title):
         return ""
     if path and title in {os.path.basename(path), "~"}:
         return ""

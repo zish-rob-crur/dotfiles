@@ -331,7 +331,7 @@ PY
 }
 
 record_captured_pane() {
-  local window_id pane_id tool running_title pane_content agy_state pane_status state_path
+  local window_id pane_id tool running_title pane_content agy_state pane_status
   window_id=$1
   pane_id=$2
   tool=$3
@@ -352,21 +352,20 @@ record_captured_pane() {
     pane_status="working"
   fi
 
-  case "${pane_status}" in
-    errored) has_token "${errored_windows}" "${window_id}" || errored_windows="${errored_windows}${window_id}|" ;;
-    waiting) has_token "${waiting_windows}" "${window_id}" || waiting_windows="${waiting_windows}${window_id}|" ;;
-    working) has_token "${running_windows}" "${window_id}" || running_windows="${running_windows}${window_id}|" ;;
-  esac
-
-  if [[ -z "${pane_status}" ]]; then
-    state_path="${SERVER_STATE_DIR}/pane-${pane_id#%}.json"
-    if [[ -f "${state_path}" ]] && has_token "${unread_panes}" "${pane_id}"; then
-      has_token "${done_windows}" "${window_id}" || done_windows="${done_windows}${window_id}|"
-      if has_token "${fresh_done_panes}" "${pane_id}"; then
-        has_token "${fresh_done_windows}" "${window_id}" || fresh_done_windows="${fresh_done_windows}${window_id}|"
-      fi
+  local idx=${window_id#@}
+  if [[ -z "${pane_status}" ]] && has_token "${unread_panes}" "${pane_id}"; then
+    pane_status=done
+    if has_token "${fresh_done_panes}" "${pane_id}"; then
+      fresh[idx]=1
     fi
   fi
+  case "${pane_status}" in
+    errored) errors[idx]=$(( ${errors[idx]:-0} + 1 )) ;;
+    waiting) waiting[idx]=$(( ${waiting[idx]:-0} + 1 )) ;;
+    working) running[idx]=$(( ${running[idx]:-0} + 1 )) ;;
+    done) done_counts[idx]=$(( ${done_counts[idx]:-0} + 1 )) ;;
+  esac
+  PANE_STATUS=$pane_status
 }
 
 should_refresh() {
@@ -486,19 +485,20 @@ list_windows_for_refresh() {
 }
 
 list_panes_for_refresh() {
+  local -a scope=(-a)
   if [[ -n "${TARGET_WINDOW}" ]]; then
-    tmux_for_socket list-panes -t "${TARGET_WINDOW}" -F \
-      "#{window_id}"$'\t'"#{pane_id}"$'\t'"#{pane_current_command}"$'\t'"#{pane_title}"$'\t'"#{@agy-state}" \
-      2>/dev/null || true
-  else
-    tmux_for_socket list-panes -a -F \
-      "#{window_id}"$'\t'"#{pane_id}"$'\t'"#{pane_current_command}"$'\t'"#{pane_title}"$'\t'"#{@agy-state}" \
-      2>/dev/null || true
+    scope=(-t "${TARGET_WINDOW}")
   fi
+  # Nonempty placeholders keep Bash's tab-separated read aligned.
+  tmux_for_socket list-panes "${scope[@]}" -F \
+    "#{window_id}"$'\t'"#{pane_id}"$'\t'"#{pane_current_command}"$'\t'"#{?pane_title,#{pane_title},-}"$'\t'"#{?@agy-state,#{@agy-state},-}"$'\t'"#{@agent-status}" \
+    2>/dev/null || true
 }
 
 main() {
-  local windows old_badges errored_windows waiting_windows running_windows done_windows fresh_done_windows
+  local windows old_badges idx count kind old_status PANE_STATUS
+  local -a errors waiting running done_counts fresh updates
+  updates=()
   local seen_windows seen_panes field_sep
   local window_id old_badge pane_id pane_cmd pane_title agy_state badge tool running_title pane_content
 
@@ -515,12 +515,6 @@ main() {
   old_badges="${field_sep}"
   seen_windows="|"
   seen_panes="|"
-  errored_windows="|"
-  waiting_windows="|"
-  running_windows="|"
-  done_windows="|"
-  fresh_done_windows="|"
-
   while IFS=$'\t' read -r window_id old_badge; do
     [[ -n "${window_id}" ]] || continue
     has_token "${seen_windows}" "${window_id}" && continue
@@ -530,25 +524,32 @@ main() {
     old_badges="${old_badges}${window_id}=${old_badge}${field_sep}"
   done < <(list_windows_for_refresh)
 
-  while IFS=$'\t' read -r window_id pane_id pane_cmd pane_title agy_state; do
+  while IFS=$'\t' read -r window_id pane_id pane_cmd pane_title agy_state old_status; do
     [[ -n "${window_id}" && -n "${pane_id}" ]] || continue
     has_token "${seen_panes}" "${pane_id}" && continue
     seen_panes="${seen_panes}${pane_id}|"
-    resolve_agent_tool "${pane_cmd}" "${pane_title}" || continue
-    tool="${DETECTED_TOOL}"
+    PANE_STATUS=""
+    if resolve_agent_tool "${pane_cmd}" "${pane_title}"; then
+      tool="${DETECTED_TOOL}"
 
-    running_title=0
-    if is_running_title "${pane_title}"; then
-      running_title=1
+      running_title=0
+      if is_running_title "${pane_title}"; then
+        running_title=1
+      fi
+      if [[ "${tool}" == agy ]]; then
+        pane_content=""
+      else
+        trace_event capture "${pane_id}"
+        pane_content=$(tmux_for_socket capture-pane -p -J -t "${pane_id}" 2>/dev/null || true)
+      fi
+      record_captured_pane \
+        "${window_id}" "${pane_id}" "${tool}" "${running_title}" "${pane_content}" "${agy_state:-}"
     fi
-    if [[ "${tool}" == agy ]]; then
-      pane_content=""
-    else
-      trace_event capture "${pane_id}"
-      pane_content=$(tmux_for_socket capture-pane -p -J -t "${pane_id}" 2>/dev/null || true)
+    if [[ -n "$PANE_STATUS" && "${old_status%%:*}" != "$PANE_STATUS" ]]; then
+      updates+=(set-option -pq -t "$pane_id" @agent-status "$PANE_STATUS:$RENDER_NOW" ';')
+    elif [[ -z "$PANE_STATUS" && -n "$old_status" ]]; then
+      updates+=(set-option -pqu -t "$pane_id" @agent-status ';')
     fi
-    record_captured_pane \
-      "${window_id}" "${pane_id}" "${tool}" "${running_title}" "${pane_content}" "${agy_state:-}"
   done < <(list_panes_for_refresh)
 
   # Freeze the socket inode generation through the expensive scan. A server
@@ -559,23 +560,24 @@ main() {
     resolve_server_state_dir || return 0
   fi
 
+  if [[ -n "${updates[*]:-}" ]]; then
+    tmux_for_socket "${updates[@]}" >/dev/null 2>&1 || true
+  fi
   while IFS= read -r window_id; do
-    [[ -n "${window_id}" ]] || continue
-
-    RENDERED_BADGE=""
-    if has_token "${errored_windows}" "${window_id}"; then
-      render_errored_var
-    elif has_token "${waiting_windows}" "${window_id}"; then
-      render_waiting_var
-    elif has_token "${running_windows}" "${window_id}"; then
-      render_running_var
-    elif has_token "${fresh_done_windows}" "${window_id}"; then
-      render_done_var 1
-    elif has_token "${done_windows}" "${window_id}"; then
-      render_done_var
-    fi
-    badge="${RENDERED_BADGE}"
-
+    [[ "$window_id" =~ ^@[0-9]+$ ]] || continue
+    idx=${window_id#@}
+    badge=""
+    for kind in error wait run done; do
+      case "$kind" in
+        error) count=${errors[idx]:-0}; render_errored_var ;;
+        wait) count=${waiting[idx]:-0}; render_waiting_var ;;
+        run) count=${running[idx]:-0}; render_running_var ;;
+        done) count=${done_counts[idx]:-0}; render_done_var "${fresh[idx]:-0}" ;;
+      esac
+      (( count )) || continue
+      badge+="${RENDERED_BADGE}"
+      if (( count > 1 )); then badge+="$count"; fi
+    done
     old_badge=""
     case "${old_badges}" in
       *"${field_sep}${window_id}="*)

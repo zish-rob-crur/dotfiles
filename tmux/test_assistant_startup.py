@@ -75,6 +75,13 @@ class StartupTests(unittest.TestCase):
         with patch.dict(os.environ, TMUX_ASSISTANT_START_INTERVAL='0'):
             self.assertEqual(startup.start_interval(), 0)
 
+    def test_shell_command_resets_pane_title_before_launching_tool(self):
+        with patch.dict(os.environ, SHELL='/bin/zsh'):
+            command = startup.shell_command(['agy', '--conversation=' + SESSION_ID], '/tmp/project', 'agy', delay=9)
+        self.assertTrue(command.startswith('sleep 9; exec /bin/zsh -lic '))
+        self.assertIn(r"\033]2;agy\007", command)
+        self.assertLess(command.index(r"\033]2;agy\007"), command.index('agy --conversation='))
+
 
 if __name__ == '__main__':
     unittest.main()

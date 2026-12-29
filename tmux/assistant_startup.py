@@ -26,8 +26,11 @@ def shell_command(words, cwd, tool, delay=0):
     workdir = str(Path(cwd).expanduser()) if cwd else str(Path.home())
     # Keep the literal command name so the interactive shell expands the user's
     # alias/function. Only the already-verified resume arguments are carried over.
+    # Reset pane title via OSC 2 right before launch so outer zsh preexec's
+    # "sleep N; exec /bin/zsh -lic" wrapper doesn't stick for TUIs like agy.
     command = shlex.join([tool, *words[1:]])
     inner = (f'cd {shlex.quote(workdir)} 2>/dev/null || cd; '
+             f'printf \'\\033]2;{tool}\\007\'; '
              f'{command}; agent_exit_code=$?; '
              f'printf \'\\n[{tool} exited with status %s]\\n\' "$agent_exit_code"; '
              f'exec {shlex.quote(shell)} -il')

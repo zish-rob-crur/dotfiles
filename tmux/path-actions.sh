@@ -108,6 +108,10 @@ base_dir="$(cd "$base_dir" && pwd -P)"
 cd "$base_dir"
 
 list_paths() {
+  if [[ -n "$target_pane" ]]; then
+    tmux capture-pane -pJ -S -150 -t "$target_pane" 2>/dev/null |
+      python3 "$script_dir/screen-targets.py" || true
+  fi
   printf '.\n'
   if command -v fd >/dev/null 2>&1; then
     fd --hidden --color=never \
@@ -126,9 +130,17 @@ list_paths() {
 
 preview_script='
 case "$target" in
+  "[pane] "*) target=${target#???????} ;;
+esac
+case "$target" in
+  "commit "*)
+    sha=${target#commit }
+    case "$sha" in ""|*[!a-fA-F0-9]*) exit 0 ;; esac
+    git --no-pager show --no-ext-diff --no-textconv --stat "$sha" -- 2>/dev/null
+    exit 0 ;;
   http://*|https://*)
     printf "URL: %s\n\n" "$target"
-    curl -sSI --max-time 2 "$target" 2>/dev/null || true
+    # Preview must not contact an unselected URL.
     exit 0
     ;;
 esac
@@ -237,7 +249,23 @@ PY
 if (( open_popup_mode )); then
   [[ -n "$requested_path" && -n "$target_pane" ]] || exit 0
   session_name="$(tmux display-message -p -t "$target_pane" '#{session_name}' 2>/dev/null || true)"
-  client="$(tmux list-clients -F '#{pane_id} #{session_name} #{client_name}' 2>/dev/null | awk -v p="$target_pane" -v s="$session_name" '$1 == p { print $3; found=1; exit } $2 == s && !fallback { fallback=$3 } END { if (!found && fallback) print fallback }')"
+  client="$(tmux list-clients -F '#{pane_id} #{session_name} #{client_name} #{client_activity} #{client_flags}' 2>/dev/null | awk -v p="$target_pane" -v s="$session_name" '
+    {
+      act = ($4 ~ /^[0-9]+$/) ? ($4 + 0) : 0
+      focused = (index($5, "focused") > 0) ? 1 : 0
+      tier = ($1 == p) ? 2 : (($2 == s) ? 1 : 0)
+      if (tier > 0 && (best_client == "" ||
+          tier > best_tier ||
+          (tier == best_tier && act > best_act) ||
+          (tier == best_tier && act == best_act && focused > best_focused))) {
+        best_tier = tier
+        best_act = act
+        best_focused = focused
+        best_client = $3
+      }
+    }
+    END { if (best_client != "") print best_client }
+  ')"
   printf -v popup_cmd 'exec %q --cwd %q --pane %q -- %q' \
     "$script_dir/path-actions.sh" "$base_dir" "$target_pane" "$requested_path"
   popup_args=(display-popup -E -T "Path actions (Esc: keep copy)" -w 90% -h 80% -d "$base_dir")
@@ -283,8 +311,25 @@ fi
 
 if [[ -z "$requested_path" ]]; then
   requested_path="$(choose_path)" || exit 0
+  if [[ "$requested_path" == "[pane] "* ]]; then
+    requested_path=${requested_path#???????}
+    if [[ "$requested_path" =~ ^commit[[:space:]]([a-fA-F0-9]{7,40})$ ]]; then
+      sha=${BASH_REMATCH[1]}
+      commit=$(git rev-parse --verify --quiet "$sha^{commit}") || fail "Not a commit in this repository: $sha"
+      git --no-pager show --no-ext-diff --no-textconv --color=always "$commit" -- | less -R
+      exit 0
+    fi
+  fi
 fi
 
+cursor=""
+if ! is_http_url "$requested_path" && [[ ! -e "$requested_path" && "$requested_path" =~ ^(.+):([0-9]+):([0-9]+)$ ]]; then
+  cursor="call cursor(${BASH_REMATCH[2]},${BASH_REMATCH[3]})"
+  requested_path="${BASH_REMATCH[1]}"
+elif ! is_http_url "$requested_path" && [[ ! -e "$requested_path" && "$requested_path" =~ ^(.+):([0-9]+)$ ]]; then
+  cursor="call cursor(${BASH_REMATCH[2]},1)"
+  requested_path="${BASH_REMATCH[1]}"
+fi
 requested_path="$(resolve_existing_path "$requested_path")" || fail "path does not exist: $requested_path"
 if is_http_url "$requested_path"; then
   absolute_path="$requested_path"
@@ -336,20 +381,38 @@ find_window_nvim_pane() {
   local -a list_args=(list-panes -F $'#{pane_id}\t#{pane_current_command}')
   [[ -z "$target_window" ]] || list_args+=(-t "$target_window")
   local pane_id
-  pane_id="$(tmux "${list_args[@]}" 2>/dev/null | awk -F'\t' '$2 ~ /^(n?vim|view|vimdiff)$/ { print $1; exit }')"
+  pane_id="$(tmux "${list_args[@]}" 2>/dev/null | awk -F'\t' -v target="$target_pane" '
+    $2 ~ /^(n?vim|view|vimdiff)$/ {
+      if (!first) first = $1
+      if ($1 == target) preferred = $1
+    }
+    END { print preferred ? preferred : first }
+  ')"
   [[ -n "$pane_id" ]] || return 1
   printf '%s\n' "$pane_id"
 }
 
+worktree_prefix() {
+  local root
+  [[ -n "$1" ]] || return 0
+  root="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  printf '[%s] ' "${root##*/}"
+}
+
 open_in_current_window_nvim() {
-  local nvim_pane escaped_vim_path vim_cmd
+  local escaped_vim_path vim_cmd
   require_tmux_nvim
-  if ! nvim_pane="$(find_window_nvim_pane)"; then
-    open_in_new_pane
-    return
-  fi
+  [[ "$(find_window_nvim_pane)" == "$nvim_pane" ]] || fail "Editor changed. Select the path again."
   escaped_vim_path="${absolute_path//\'/\'\'}"
-  vim_cmd=":if &buftype !=# '' || !&modifiable | wincmd w | endif | execute 'edit ' . fnameescape('${escaped_vim_path}')"
+  vim_cmd=":if &buftype !=# '' || !&modifiable | wincmd w | endif"
+  if [[ "$1" == new_buffer_nvim ]]; then
+    # Register a listed buffer and switch by number without reloading existing edits.
+    vim_cmd+=" | execute 'badd ' . fnameescape('${escaped_vim_path}')"
+    vim_cmd+=" | execute 'hide buffer ' . bufadd('${escaped_vim_path}')"
+  else
+    vim_cmd+=" | execute 'edit ' . fnameescape('${escaped_vim_path}')"
+  fi
+  [[ -z "$cursor" ]] || vim_cmd+=" | $cursor"
   tmux send-keys -t "$nvim_pane" C-\\ C-n Escape
   tmux send-keys -t "$nvim_pane" -l "$vim_cmd"
   tmux send-keys -t "$nvim_pane" Enter
@@ -384,6 +447,9 @@ open_in_new_pane() {
   split_target="${split_target:-$target_pane}"
   nvim_bin="$(command -v nvim)"
   printf -v editor_command 'exec %q -- %q' "$nvim_bin" "$absolute_path"
+  if [[ -n "$cursor" ]]; then
+    printf -v editor_command 'exec %q -c %q -- %q' "$nvim_bin" "$cursor" "$absolute_path"
+  fi
   tmux_args=(split-window "$split_flag" -c "$editor_working_dir")
   [[ -z "$split_target" ]] || tmux_args+=(-t "$split_target")
   tmux "${tmux_args[@]}" "$editor_command"
@@ -398,6 +464,9 @@ open_in_new_window() {
   fi
   nvim_bin="$(command -v nvim)"
   printf -v editor_command 'exec %q -- %q' "$nvim_bin" "$absolute_path"
+  if [[ -n "$cursor" ]]; then
+    printf -v editor_command 'exec %q -c %q -- %q' "$nvim_bin" "$cursor" "$absolute_path"
+  fi
   tmux_args=(new-window -c "$editor_working_dir")
   [[ -z "$target_window" ]] || tmux_args+=(-a -t "$target_window")
   tmux "${tmux_args[@]}" "$editor_command"
@@ -426,12 +495,13 @@ choose_action() {
     if is_html_file; then
       actions+=('open in browser')
     fi
-    if find_window_nvim_pane >/dev/null 2>&1; then
-      actions+=('replace in current window nvim')
+    if [[ -n "$nvim_pane" ]]; then
+      [[ ! -f "$absolute_path" ]] || actions+=("${nvim_prefix}new buffer in current nvim")
+      actions+=("${nvim_prefix}replace in current window nvim")
     fi
     actions+=(
-      'new tmux pane + nvim'
-      'new tmux window + nvim'
+      "${file_prefix}new tmux pane + nvim"
+      "${file_prefix}new tmux window + nvim"
       'open with VS Code'
       'open with Zed'
       'copy absolute path'
@@ -447,23 +517,35 @@ choose_action() {
       --layout=reverse --border --height=100% \
       --prompt='Action > ' --pointer='▶' --header="$header" \
       --bind='ctrl-d:preview-half-page-down,ctrl-u:preview-half-page-up' \
-      --preview="target=$target_quoted; $preview_script" --preview-window='right:65%:wrap'
+      --preview="target=$target_quoted; $preview_script" --preview-window='right:45%:wrap:<130(down:45%:wrap)'
 }
 
 action="$direct_action"
 if [[ -z "$action" ]]; then
   command -v fzf >/dev/null 2>&1 || fail "fzf is not installed"
+  file_prefix=""
+  nvim_prefix=""
+  nvim_pane=""
+  if ! is_http_url "$absolute_path"; then
+    file_prefix="$(worktree_prefix "$editor_working_dir")"
+    nvim_pane="$(find_window_nvim_pane || true)"
+    if [[ -n "$nvim_pane" ]]; then
+      nvim_dir="$(tmux display-message -p -t "$nvim_pane" '#{pane_current_path}' 2>/dev/null || true)"
+      nvim_prefix="$(worktree_prefix "$nvim_dir")"
+    fi
+  fi
   selected_action="$(choose_action)" || exit 0
   case "$selected_action" in
     'open in browser') action="open_browser" ;;
     'open with VS Code') action="open_vscode" ;;
     'open with Zed') action="open_zed" ;;
     'open with Finder') action="open_finder" ;;
-    'replace in current window nvim') action="replace_window_nvim" ;;
+    "${nvim_prefix}new buffer in current nvim") action="new_buffer_nvim" ;;
+    "${nvim_prefix}replace in current window nvim") action="replace_window_nvim" ;;
     'copy absolute path') action="copy_absolute" ;;
     'copy relative path') action="copy_relative" ;;
-    'new tmux pane + nvim') action="new_pane_nvim" ;;
-    'new tmux window + nvim') action="new_window_nvim" ;;
+    "${file_prefix}new tmux pane + nvim") action="new_pane_nvim" ;;
+    "${file_prefix}new tmux window + nvim") action="new_window_nvim" ;;
     'copy as Finder file') action="copy_finder" ;;
     *) exit 0 ;;
   esac
@@ -492,8 +574,8 @@ case "$action" in
   open_browser)
     open_in_browser
     ;;
-  replace_window_nvim)
-    open_in_current_window_nvim
+  new_buffer_nvim|replace_window_nvim)
+    open_in_current_window_nvim "$action"
     ;;
   copy_absolute)
     copy_text "$absolute_path"

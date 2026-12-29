@@ -7,32 +7,18 @@ import goto_entries as ge  # noqa: E402
 
 
 class PaneTextTests(unittest.TestCase):
-    def test_board_task_wins(self):
-        self.assertEqual(ge.pane_text("codex", "title", "", "/x", "doing it"), "doing it")
-
     def test_titles_without_information_are_dropped(self):
-        self.assertEqual(ge.pane_text("zsh", "zsh", "", "/x/repo", ""), "")
-        self.assertEqual(ge.pane_text("zsh", "repo", "", "/x/repo/services/api", ""), "")  # a path component
-        self.assertEqual(ge.pane_text("claude", "✳ Fix routing", "", "/x", ""), "Fix routing")
+        self.assertEqual(ge.pane_text("zsh", "zsh", "", "/x/repo"), "")
+        self.assertEqual(ge.pane_text("zsh", "repo", "", "/x/repo/services/api"), "")  # a path component
+        self.assertEqual(ge.pane_text("claude", "✳ Fix routing", "", "/x"), "Fix routing")
 
     def test_editor_titles_keep_only_the_file(self):
-        self.assertEqual(ge.pane_text("nvim", "keymaps.md (~/a/docs) - Nvim", "", "/a", ""), "keymaps.md")
-        self.assertEqual(ge.pane_text("nvim", "[Scratch] - (~/a) - Nvim", "", "/a", ""), "[Scratch]")
-        self.assertEqual(ge.pane_text("nvim", "<规范.md (~/a/Team) - Nvim", "", "/a", ""), "规范.md")
+        self.assertEqual(ge.pane_text("nvim", "keymaps.md (~/a/docs) - Nvim", "", "/a"), "keymaps.md")
+        self.assertEqual(ge.pane_text("nvim", "[Scratch] - (~/a) - Nvim", "", "/a"), "[Scratch]")
+        self.assertEqual(ge.pane_text("nvim", "<规范.md (~/a/Team) - Nvim", "", "/a"), "规范.md")
 
     def test_session_title_is_preferred(self):
-        self.assertEqual(ge.pane_text("codex", "codex", "Review MR 202", "/x", ""), "Review MR 202")
-
-
-class BranchTests(unittest.TestCase):
-    def test_branch_is_hidden_when_the_worktree_directory_spells_it(self):
-        self.assertEqual(ge.branch_label("fix/agentic/v2-prompt-forward-compat", "mono.fix-agentic-v2-prompt-forward-compat"), "")
-        self.assertEqual(ge.branch_label("codex/web-ui-main-ci", "mono.codex-web-ui-main-ci"), "")
-
-    def test_branch_is_shown_otherwise(self):
-        self.assertEqual(ge.branch_label("main", "dotfiles"), "main")
-        self.assertEqual(ge.branch_label("feat/agentic/goal-specs-main", "mono.feat-agentic-goal-specs"), "feat/agentic/goal-specs-main")
-        self.assertEqual(ge.branch_label("", "dotfiles"), "")
+        self.assertEqual(ge.pane_text("codex", "codex", "Review MR 202", "/x"), "Review MR 202")
 
 
 class WindowOrderTests(unittest.TestCase):
@@ -40,16 +26,17 @@ class WindowOrderTests(unittest.TestCase):
         def row(wid, index, badge='', pin=''):
             return [wid, str(index), 'task', badge, '%1', '/work', pin]
         rows = [row('@1',1,'󰄬','1'),row('@2',2,'●'),row('@3',3,'◆'),row('@4',4)]
-        ordered = sorted(rows, key=lambda r: ge.window_sort_key(r, {}, {}, ''))
+        ordered = sorted(rows, key=lambda r: ge.window_sort_key(r, {}, ''))
         self.assertEqual([r[0] for r in ordered], ['@3','@2','@4','@1'])
 
-    def test_acknowledged_completed_tasks_remain_below_active_work(self):
-        board = {'@1':{'group':'review'}}
-        done = ['@1','1','done','','%1','/x','1']
-        active = ['@2','2','active','●','%2','/y','']
-        self.assertGreater(ge.window_sort_key(done,board,{},''), ge.window_sort_key(active,board,{},''))
-        done[3] = '●'  # A new live turn supersedes an older completed summary.
-        self.assertLess(ge.window_sort_key(done,board,{},''), ge.window_sort_key(active,board,{},''))
+    def test_active_work_ranks_above_idle_pinned_and_completed(self):
+        done = ['@1', '1', 'done', '󰄬', '%1', '/x', '1']
+        idle = ['@2', '2', 'idle', '', '%2', '/y', '1']
+        active = ['@3', '3', 'active', '●', '%3', '/z', '']
+        self.assertGreater(ge.window_sort_key(done, {}, ''), ge.window_sort_key(idle, {}, ''))
+        self.assertGreater(ge.window_sort_key(idle, {}, ''), ge.window_sort_key(active, {}, ''))
+        done[3] = '●'  # A new live turn supersedes an older completed badge.
+        self.assertLess(ge.window_sort_key(done, {}, ''), ge.window_sort_key(active, {}, ''))
 
 
 class ViewTests(unittest.TestCase):
@@ -148,7 +135,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(filter_rows(source, ''), source_rows)
 
     def test_default_shell_title_does_not_add_a_row(self):
-        self.assertEqual(ge.pane_text('zsh','user@Mac:/work/call-e','','/work/call-e',''), '')
+        self.assertEqual(ge.pane_text('zsh','user@Mac:/work/call-e','','/work/call-e'), '')
 
     def test_bm25_ranks_keywords_above_incidental_meta_and_handles_bang_mr(self):
         from goto_search import filter_rows

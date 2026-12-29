@@ -23,8 +23,20 @@ class PathActionsTests(unittest.TestCase):
 printf 'tmux %s\\n' "$*" >> "$TEST_LOG"
 case "$1" in
   load-buffer) cat > "$TEST_LOG.buf" ;;
-  display-message) printf '@9\\n' ;;
-  list-clients) printf '%%5 main /dev/ttys001\\n' ;;
+  display-message)
+    if [[ "$*" == *"pane_current_path"* ]]; then
+      echo "$FAKE_NVIM_CWD"
+    else
+      echo '@9'
+    fi
+    ;;
+  list-clients)
+    if [[ -n "${FAKE_CLIENTS:-}" ]]; then
+      printf '%b' "$FAKE_CLIENTS"
+    else
+      printf '%%5 main /dev/ttys001\\n'
+    fi
+    ;;
   list-panes)
     if [[ "$*" == *"pane_width"* ]]; then
       printf '%b' "$FAKE_GEOMETRY"
@@ -41,7 +53,7 @@ cat > "$TEST_LOG.clip"
         self._write_exe('fzf', """#!/usr/bin/env bash
 printf '%s\\n' "$*" > "$TEST_LOG.fzf_args"
 cat > "$TEST_LOG.choices"
-head -n 1 "$TEST_LOG.choices"
+sed -n "${TEST_CHOICE:-1}p" "$TEST_LOG.choices"
 """)
         self._write_exe('nvim', """#!/usr/bin/env bash
 exit 0
@@ -157,18 +169,64 @@ printf 'open %s\\n' "$*" >> "$TEST_LOG"
         self.assertIn('split-window -h -c', self.log.read_text())
         self.assertIn('-t %7', self.log.read_text())
 
-    def test_default_choice_with_nvim_pane_replaces_buffer_in_existing_nvim(self):
+    def test_traceback_and_line_column_target(self):
+        path = Path(self.tmp.name) / "note.py"
+        path.write_text("pass")
+        self.panes = "%8\tnvim\n"
+        for reference, position in [('File "note.py", line 7', '7,1'), ('note.py:12:4', '12,4')]:
+            self.captured = reference
+            self.log.write_text("")
+            subprocess.run(["bash", str(SCRIPT), "--pane", "%5"], cwd=self.tmp.name, env=self._env(), check=True)
+            self.assertIn(f"call cursor({position})", self.log.read_text())
+
+    def test_default_choice_opens_listed_buffer_in_existing_nvim(self):
         target = Path(self.tmp.name) / 'note.md'
         target.write_text('hello')
         self.panes = '%5\tzsh\n%8\tnvim\n'
         subprocess.run(['bash', str(SCRIPT), '--cwd', self.tmp.name, '--pane', '%5', '--', str(target)],
                        text=True, check=True, cwd=self.tmp.name, env=self._env())
         choices = Path(f'{self.log}.choices').read_text().splitlines()
-        self.assertEqual(choices[:3], ['replace in current window nvim', 'new tmux pane + nvim', 'new tmux window + nvim'])
+        self.assertEqual(choices[:4], ['new buffer in current nvim', 'replace in current window nvim', 'new tmux pane + nvim', 'new tmux window + nvim'])
         calls = self.log.read_text()
         self.assertIn('send-keys -t %8 -l :if &buftype !=#', calls)
         self.assertIn(str(target.resolve()), calls)
         self.assertIn('select-pane -t %8', calls)
+        self.assertIn("execute 'badd '", calls)
+        self.assertIn("execute 'hide buffer '", calls)
+        self.assertNotIn("split-window", calls)
+
+    def test_worktree_prefix_distinguishes_editor_from_file(self):
+        repo = Path(self.tmp.name) / "botlab2"
+        wt = repo.with_name("botlab2.feat-demo")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.org",
+                        "commit", "-qm", "init", "--allow-empty", "--no-gpg-sign"], check=True)
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(wt)], check=True)
+        (wt / "docs").mkdir()
+        target = repo / "note.md"
+        target.write_text("hello")
+        self.panes = "%8\tnvim\n"
+        subprocess.run(["bash", str(SCRIPT), "--pane", "%5", "--", str(target)], cwd=self.tmp.name,
+                       env=self._env(FAKE_NVIM_CWD=str(wt / "docs")), check=True)
+        choices = Path(f"{self.log}.choices").read_text().splitlines()
+        self.assertEqual(choices[:4], [
+            "[botlab2.feat-demo] new buffer in current nvim",
+            "[botlab2.feat-demo] replace in current window nvim",
+            "[botlab2] new tmux pane + nvim",
+            "[botlab2] new tmux window + nvim",
+        ])
+        self.assertIn("select-pane -t %8", self.log.read_text())
+
+    def test_replace_still_available_and_prefers_source_editor(self):
+        target = Path(self.tmp.name) / "note.md"
+        target.write_text("hello")
+        self.panes = "%8\tnvim\n%5\tnvim\n"
+        subprocess.run(["bash", str(SCRIPT), "--pane", "%5", "--", str(target)],
+                       cwd=self.tmp.name, env=self._env(TEST_CHOICE="2"), check=True)
+        calls = self.log.read_text()
+        self.assertIn("execute 'edit '", calls)
+        self.assertNotIn("hide buffer", calls)
+        self.assertIn("select-pane -t %5", calls)
 
     def test_html_file_puts_open_in_browser_first(self):
         target = Path(self.tmp.name) / 'report.html'
@@ -210,6 +268,23 @@ printf 'open %s\\n' "$*" >> "$TEST_LOG"
         choices = Path(f'{self.log}.choices').read_text().splitlines()
         self.assertEqual(choices[0], 'open in browser')
         self.assertIn(f'open {url}', self.log.read_text())
+
+    def test_open_popup_prefers_most_recently_active_client_on_shared_session(self):
+        fake_clients = (
+            '%5 side-top /dev/ttys000 1798075366 attached,UTF-8\n'
+            '%5 side-top /dev/ttys011 1798096357 attached,UTF-8\n'
+        )
+        subprocess.run(
+            ['bash', str(SCRIPT), '--open-popup', '--cwd', self.tmp.name, '--pane', '%5', '--', 'notes.md'],
+            text=True,
+            check=True,
+            cwd=self.tmp.name,
+            env=self._env(FAKE_CLIENTS=fake_clients),
+        )
+        calls = self.log.read_text()
+        self.assertIn('display-popup', calls)
+        self.assertIn('-c /dev/ttys011', calls)
+        self.assertNotIn('-c /dev/ttys000', calls)
 
 
 if __name__ == '__main__':

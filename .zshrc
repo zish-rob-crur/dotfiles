@@ -182,11 +182,14 @@ setopt HIST_FCNTL_LOCK         # guard concurrent writes
 setopt HIST_IGNORE_ALL_DUPS
 setopt HIST_REDUCE_BLANKS
 
-# 解决 zsh-vi-mode 中 history 上下键冲突
-zvm_bindkey vicmd '^[[A' history-search-backward
-zvm_bindkey viins '^[[A' history-search-backward
-zvm_bindkey vicmd '^[[B' history-search-forward
-zvm_bindkey viins '^[[B' history-search-forward
+# 解决 zsh-vi-mode 中 history 上下键冲突（需在 zvm_init 之后绑定）
+_dotfiles_zvm_after_init() {
+  zvm_bindkey vicmd '^[[A' history-search-backward
+  zvm_bindkey viins '^[[A' history-search-backward
+  zvm_bindkey vicmd '^[[B' history-search-forward
+  zvm_bindkey viins '^[[B' history-search-forward
+}
+zvm_after_init_commands+=(_dotfiles_zvm_after_init)
 
 # 用 nvim 编辑当前命令行（Ctrl-x Ctrl-e / vi 模式下按 v）
 autoload -Uz edit-command-line
@@ -473,3 +476,11 @@ tmux-reset() {
   fi
   "$reset_helper" "$@"
 }
+
+# Pi (pi.dev): extend prompt cache retention (1h Anthropic / 24h OpenAI)
+export PI_CACHE_RETENTION=long
+
+# tmux command navigation and last-output copy.
+if [[ -n $TMUX && -r "$HOME/GitHubRepos/dotfiles/tmux/command-marks.zsh" ]]; then
+  source "$HOME/GitHubRepos/dotfiles/tmux/command-marks.zsh"
+fi

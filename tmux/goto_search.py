@@ -224,11 +224,22 @@ def filter_rows(source: str, query: str) -> list[str]:
 
 
 def view_source(source: str, metadata: dict, view: str) -> str:
-    """Filter whole windows, keeping their pane rows and original sort order."""
+    """Keep parent windows, but target the matching pane on Enter and preview."""
     if view == 'all':
         return source
-    return '\n'.join(row for row in source.splitlines()
-                     if metadata.get(row.split('\t')[4], {}).get(view, False))
+    result = []
+    for row in source.splitlines():
+        fields = row.split('\t')
+        match = metadata.get(fields[4], {}).get(view)
+        if not match:
+            continue
+        if isinstance(match, list):
+            if fields[0] == "P" and fields[5] not in match:
+                continue
+            if fields[0] == "W" and fields[5] not in match:
+                fields[5] = match[0]
+        result.append('\t'.join(fields))
+    return '\n'.join(result)
 
 
 def main():

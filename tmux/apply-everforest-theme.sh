@@ -115,7 +115,7 @@ tmux \
   set -g window-active-style "bg=default" \; \
   set -g pane-border-style "fg=${bg2},bg=default" \; \
   set -g pane-active-border-style "fg=${accent},bg=default,bold" \; \
-  set -g @zish-pane-label-active-style "fg=${accent},bg=${bg1},bold" \; \
+  set -g @zish-pane-label-active-style "fg=${selected_fg},bg=${accent},bold" \; \
   set -g @zish-pane-label-inactive-style "fg=${muted},bg=default" \; \
   set -g display-panes-colour "${muted}" \; \
   set -g display-panes-active-colour "${accent}" \; \

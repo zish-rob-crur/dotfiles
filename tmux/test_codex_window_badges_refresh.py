@@ -682,6 +682,21 @@ os.close(lock_fd)
             self.assertEqual(sum(line.startswith("window\t") for line in trace), 1)
             self.assertEqual(sum(line.startswith("capture\t") for line in trace), 1)
 
+    def test_mixed_window_keeps_all_states_and_counts_each_linked_pane_once(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = FakeTmuxEnvironment(Path(temporary))
+            fake.state_dir.mkdir(parents=True, exist_ok=True)
+            (fake.state_dir / "pane-5.json").write_text('{"unread":true}')
+            states = ["working", "working", "waiting", "errored", "-"]
+            fake.panes.write_text("".join(f"@1\t%{i}\tagy\tagy\t{status}\n"
+                                         for i, status in enumerate(states, 1)) * 2)
+            fake.run("--force")
+            badge = fake.badge.read_text()
+            for symbol in ("●", "◆", "×", "󰄬"):
+                self.assertEqual(badge.count(symbol), 1)
+            self.assertIn("●#[pop-default]2", badge)
+            self.assertTrue(any("%5 @agent-status done:" in call for call in fake.calls()))
+
     def test_agy_pane_uses_inline_state_without_capture_or_show_options(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fake = FakeTmuxEnvironment(Path(temporary))

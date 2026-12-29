@@ -558,20 +558,64 @@ def acknowledge(
     return changed
 
 
+def acknowledge_all(state_root: Path) -> int:
+    count = 0
+    touched_sockets: set[str] = set()
+    servers_dir = state_root / "servers"
+    candidate_dirs = [d for d in servers_dir.iterdir() if d.is_dir()] if servers_dir.is_dir() else []
+    for sdir in candidate_dirs:
+        for state_file in sdir.glob("pane-*.json"):
+            data = read_json(state_file)
+            pane_id = str(data.get("pane_id", "")).strip()
+            sock = str(data.get("tmux_socket", "")).strip()
+            if data.get("unread") is True and pane_id and sock and os.path.exists(sock):
+                if acknowledge(state_root, pane_id, sock):
+                    count += 1
+                    touched_sockets.add(sock)
+    badges_script = Path(__file__).resolve().with_name("codex-window-badges-refresh.sh")
+    for sock in touched_sockets:
+        if badges_script.is_file():
+            env = dict(os.environ, TMUX=f"{sock},0,0")
+            subprocess.run(
+                [str(badges_script), "--force"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=False,
+            )
+        subprocess.run(
+            ["tmux", "-S", sock, "refresh-client", "-S"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1,
+            check=False,
+        )
+    return count
+
+
 def main() -> int:
+    default_state_dir = os.path.join(
+        os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+        "codex-tmux-status",
+    )
     parser = argparse.ArgumentParser()
-    parser.add_argument("--state-dir", required=True)
+    parser.add_argument("--state-dir", default=default_state_dir)
     parser.add_argument("--tmux-socket", default="")
     parser.add_argument("--resolve-state-dir", action="store_true")
     parser.add_argument("--tmux-meta", default=os.environ.get("TMUX_META", ""))
     parser.add_argument("--write-codex", action="store_true")
     parser.add_argument("--write-claude", action="store_true")
     parser.add_argument("--ack-pane")
+    parser.add_argument("--ack-all", action="store_true")
     parser.add_argument("--require-focused", action="store_true")
     parser.add_argument("--expected-state-dir")
     parser.add_argument("payload", nargs="?")
     args = parser.parse_args()
     state_root = Path(args.state_dir).expanduser()
+    if args.ack_all:
+        print(acknowledge_all(state_root))
+        return 0
     if args.resolve_state_dir:
         directory = ensure_server_state_dir(state_root, args.tmux_socket)
         if directory is None:

@@ -19,6 +19,12 @@ case "$view" in
   completed) label=Completed; next=All; tabs=$'All  ·  Pinned  ·  Working  ·  \033[1;36m[Completed]\033[0m' ;;
   *) label=All; next=Pinned; tabs=$'\033[1;36m[All]\033[0m  ·  Pinned  ·  Working  ·  Completed' ;;
 esac
+scope_file="$(dirname "$start")/scope"
+if [[ -f "$scope_file" ]]; then
+  scope=$(cat "$scope_file")
+  tabs="$scope | $tabs"
+  label="$scope / $label"
+fi
 printf -v header '%s    Ctrl+S → %s\nEnter: go · ↑↓: windows · Tab: panes · Alt+P: pin · Ctrl+/: preview · Ctrl+O: focus only · Ctrl+G: this client' "$tabs" "$next"
 if [[ "${4-}" == --header ]]; then
   printf '%s\n' "$header"

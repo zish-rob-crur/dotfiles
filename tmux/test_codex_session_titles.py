@@ -227,6 +227,77 @@ class PaneLabelTests(unittest.TestCase):
         self.assertIn("Fix editor race", inactive)
         self.assertNotIn("project · project", active)
 
+    def test_agy_restore_wrapper_title_is_ignored_and_session_title_is_shown(self) -> None:
+        untitled = LAYOUT.Pane(
+            window_id="@4",
+            pane_id="%32",
+            active=True,
+            left=0,
+            top=0,
+            width=100,
+            height=30,
+            command="agy",
+            title="sleep 51; exec /bin/zsh -lic ",
+            session_title="",
+            path="/tmp/dotfiles",
+        )
+        active, inactive = LAYOUT.render_pane_labels(untitled)
+        self.assertEqual(active, f"{LAYOUT.AGY_ICON} agy · dotfiles")
+        self.assertEqual(inactive, f"{LAYOUT.AGY_ICON} dotfiles")
+
+        titled = LAYOUT.Pane(
+            window_id="@4",
+            pane_id="%32",
+            active=True,
+            left=0,
+            top=0,
+            width=100,
+            height=30,
+            command="agy",
+            title="sleep 51; exec /bin/zsh -lic ",
+            session_title="Tmux Mouse Laggy In Panes",
+            path="/tmp/dotfiles",
+        )
+        active, inactive = LAYOUT.render_pane_labels(titled)
+        self.assertEqual(active, f"{LAYOUT.AGY_ICON} Tmux Mouse Laggy In Panes · dotfiles")
+        self.assertEqual(inactive, f"{LAYOUT.AGY_ICON} Tmux Mouse Laggy In Panes")
+
+    def test_agy_conversation_titles_load_from_summaries_db_and_argv(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "conversation_summaries.db"
+            conn = sqlite3.connect(db)
+            conn.execute(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?)",
+                (SESSION_ID, "  Tmux Mouse Laggy In Panes\n"),
+            )
+            conn.commit()
+            conn.close()
+
+            self.assertEqual(
+                TITLES.load_agy_conversation_titles({SESSION_ID}, db_path=db),
+                {SESSION_ID: "Tmux Mouse Laggy In Panes"},
+            )
+
+        agy_pane = {**pane(), "command": "agy", "pane_id": "%32"}
+        with mock.patch.object(
+            TITLES.RESTART,
+            "process_argv",
+            return_value=["agy", "--mode=accept-edits", "--conversation=" + SESSION_ID],
+        ):
+            self.assertEqual(
+                TITLES.resolve_live_agy_conversation_ids([agy_pane], {}, children={}),
+                {"%32": SESSION_ID},
+            )
+            self.assertEqual(
+                TITLES.resolve_live_agy_conversation_ids(
+                    [agy_pane], {"%32": OTHER_ID}, children={}
+                ),
+                {"%32": OTHER_ID},
+            )
+
     def test_grouped_sessions_deduplicate_panes_and_batch_updates(self) -> None:
         row = "\t".join(
             [

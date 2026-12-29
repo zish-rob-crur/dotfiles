@@ -274,9 +274,12 @@ def process_start_times() -> dict[str, float]:
 
 
 def resolve_live_thread_ids(
-    panes: list[dict[str, str]], records: dict[str, ThreadRecord]
+    panes: list[dict[str, str]],
+    records: dict[str, ThreadRecord],
+    children: Optional[dict[str, list[tuple[str, str]]]] = None,
 ) -> dict[str, str]:
-    children = RESTART.children_by_parent(RESTART.process_rows())
+    if children is None:
+        children = RESTART.children_by_parent(RESTART.process_rows())
     process_starts = process_start_times()
     resolved: dict[str, str] = {}
     used_ids: set[str] = set()
@@ -315,19 +318,113 @@ def resolve_live_thread_ids(
     return resolved
 
 
-def old_pane_options() -> dict[str, tuple[str, str]]:
+def agy_conversation_id_from_words(words: list[str]) -> str:
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            return ""
+        if word.startswith("--conversation="):
+            value = word.split("=", 1)[1].strip()
+            return value if RESTART.is_uuid(value) else ""
+        if word == "--conversation" and index + 1 < len(words):
+            value = words[index + 1].strip()
+            return value if RESTART.is_uuid(value) else ""
+        index += 1
+    return ""
+
+
+def _agy_process_words(
+    pane: dict[str, str], children: dict[str, list[tuple[str, str]]]
+) -> list[str]:
+    candidates: list[list[str]] = []
+    root_words = RESTART.process_argv(pane["pane_pid"])
+    if root_words and Path(root_words[0]).name == "agy":
+        candidates.append(root_words)
+    for pid, _lossy in children.get(pane["pane_pid"], []):
+        exact_words = RESTART.process_argv(pid)
+        if exact_words and Path(exact_words[0]).name == "agy":
+            candidates.append(exact_words)
+    return candidates[0] if len(candidates) == 1 else []
+
+
+def resolve_live_agy_conversation_ids(
+    panes: list[dict[str, str]],
+    pane_conversations: dict[str, str],
+    children: Optional[dict[str, list[tuple[str, str]]]] = None,
+) -> dict[str, str]:
+    resolved: dict[str, str] = {}
+    for pane in panes:
+        if Path(pane.get("command", "")).name.lower() != "agy":
+            continue
+        pane_id = pane["pane_id"]
+        conv_id = pane_conversations.get(pane_id, "").strip()
+        if conv_id:
+            resolved[pane_id] = conv_id
+            continue
+        if children is None:
+            children = RESTART.children_by_parent(RESTART.process_rows())
+        words = _agy_process_words(pane, children)
+        conv_id = agy_conversation_id_from_words(words)
+        if conv_id:
+            resolved[pane_id] = conv_id
+    return resolved
+
+
+def load_agy_conversation_titles(
+    conversation_ids: set[str], db_path: Optional[Path] = None
+) -> dict[str, str]:
+    if not conversation_ids:
+        return {}
+    database = (
+        db_path
+        if db_path is not None
+        else Path.home() / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+    )
+    if not database.is_file():
+        return {}
+    uri = database.resolve().as_uri() + "?mode=ro"
+    parameters = tuple(sorted(conversation_ids))
+    placeholders = ", ".join("?" for _ in parameters)
+    query = (
+        "SELECT conversation_id, title FROM conversation_summaries "
+        f"WHERE conversation_id IN ({placeholders})"
+    )
+    for attempt in range(SQLITE_RETRIES):
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as connection:
+                connection.execute("PRAGMA query_only = ON")
+                titles: dict[str, str] = {}
+                for conv_id, raw_title in connection.execute(query, parameters):
+                    title = bounded_title(raw_title)
+                    if conv_id and title:
+                        titles[str(conv_id)] = title
+                return titles
+        except (OSError, sqlite3.Error):
+            if attempt + 1 < SQLITE_RETRIES:
+                time.sleep(SQLITE_RETRY_SECONDS)
+    return {}
+
+
+def old_pane_options() -> dict[str, tuple[str, str, str, str]]:
     fmt = "\t".join(
-        ("#{pane_id}", "#{@codex-session-id}", "#{@codex-session-title}")
+        (
+            "#{pane_id}",
+            "#{@codex-session-id}",
+            "#{@codex-session-title}",
+            "#{@agy-conversation}",
+            "#{@agy-session-title}",
+        )
     )
     try:
         output = RESTART.tmux(["list-panes", "-a", "-F", fmt], check=True)
     except (OSError, subprocess.CalledProcessError):
         return {}
-    options: dict[str, tuple[str, str]] = {}
+    options: dict[str, tuple[str, str, str, str]] = {}
     for line in output.splitlines():
-        parts = line.split("\t", 2)
-        if len(parts) == 3 and parts[0].startswith("%"):
-            options[parts[0]] = (parts[1], parts[2])
+        parts = line.split("\t", 4)
+        if len(parts) == 5 and parts[0].startswith("%"):
+            options[parts[0]] = (parts[1], parts[2], parts[3], parts[4])
     return options
 
 
@@ -375,31 +472,59 @@ def refresh_codex_pane_titles(force: bool = False) -> int:
         for pane in panes
         if RESTART.pane_tool(pane) == "codex" and pane.get("path", "")
     }
+    has_agy = any(Path(pane.get("command", "")).name.lower() == "agy" for pane in panes)
     old_options = old_pane_options()
-    if not codex_cwds and not any(old_id or old_title for old_id, old_title in old_options.values()):
+    if (
+        not codex_cwds
+        and not has_agy
+        and not any(
+            old_id or old_title or old_agy_title
+            for old_id, old_title, _old_agy_conv, old_agy_title in old_options.values()
+        )
+    ):
         return 0
 
+    children: Optional[dict[str, list[tuple[str, str]]]] = None
     if codex_cwds:
+        children = RESTART.children_by_parent(RESTART.process_rows())
         codex_home, sqlite_home = resolve_codex_locations()
         records = load_thread_records(sqlite_home, codex_cwds)
         picker_titles = load_session_index_titles(codex_home)
-        live_ids = resolve_live_thread_ids(panes, records)
+        live_ids = resolve_live_thread_ids(panes, records, children=children)
         titles = display_titles(records, picker_titles, set(live_ids.values()))
     else:
         live_ids = {}
         titles = {}
+
+    if has_agy:
+        agy_conversations = {pid: opts[2] for pid, opts in old_options.items()}
+        live_agy_ids = resolve_live_agy_conversation_ids(
+            panes, agy_conversations, children=children
+        )
+        agy_titles = load_agy_conversation_titles(set(live_agy_ids.values()))
+    else:
+        live_agy_ids = {}
+        agy_titles = {}
+
     changed = 0
 
     for pane in panes:
         pane_id = pane["pane_id"]
         thread_id = live_ids.get(pane_id, "")
         title = titles.get(thread_id, "") if thread_id else ""
-        old_id, old_title = old_options.get(pane_id, ("", ""))
+        agy_conv_id = live_agy_ids.get(pane_id, "")
+        agy_title = agy_titles.get(agy_conv_id, "") if agy_conv_id else ""
+        old_id, old_title, _old_agy_conv, old_agy_title = old_options.get(
+            pane_id, ("", "", "", "")
+        )
         if thread_id != old_id:
             _set_pane_option(pane_id, "@codex-session-id", thread_id)
             changed += 1
         if title != old_title:
             _set_pane_option(pane_id, "@codex-session-title", title)
+            changed += 1
+        if agy_title != old_agy_title:
+            _set_pane_option(pane_id, "@agy-session-title", agy_title)
             changed += 1
 
     return changed

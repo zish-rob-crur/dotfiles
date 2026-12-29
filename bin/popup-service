@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Run foreground services in detached windows of the originating tmux window."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1] / "tmux"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pane", help="originating outer tmux pane, e.g. %%690")
+    sub = parser.add_subparsers(dest="action", required=True)
+    start = sub.add_parser("start")
+    start.add_argument("name")
+    start.add_argument("command", nargs=argparse.REMAINDER)
+    sub.add_parser("list")
+    for op in ("logs", "stop"):
+        cmd = sub.add_parser(op)
+        cmd.add_argument("name")
+        if op == "logs":
+            cmd.add_argument("-n", type=int, default=80)
+    args = parser.parse_args()
+    if args.action != "list" and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", args.name):
+        parser.error("use a short service name with letters, digits, underscores or hyphens")
+    if args.action == "start" and not args.command:
+        parser.error("start NAME -- COMMAND [ARGS...]")
+    if args.action == "logs" and not 1 <= args.n <= 25000:
+        parser.error("line count must be 1..25000")
+
+    # Agents can inherit an outdated TMUX pid after a server restart.
+    parent = subprocess.check_output(
+        ["tmux", "display-message", "-p", "#{socket_path} #{pid}"], text=True
+    ).strip()
+    path, pid = parent.rsplit(" ", 1)
+    socket = Path(path).name
+    pane = args.pane or os.getenv("TMUX_PANE", "")
+    if not re.fullmatch(r"%[0-9]+", pane):
+        parser.error("specify the originating tmux pane with --pane %ID before the command")
+    nested = re.fullmatch(r"work-shell-\d+", socket)
+    fmt = "#{session_name}" if nested else "#{window_id}"
+    origin = subprocess.check_output(["tmux", "display-message", "-pt", pane, fmt], text=True).strip()
+    if not origin:
+        parser.error("originating pane unavailable, specify --pane %ID before the command")
+    if nested:
+        label = "popup"
+        session = origin
+    else:
+        number = subprocess.check_output(["tmux", "display-message", "-pt", pane, "#{window_index}"], text=True).strip()
+        label = f"tmux window {number} ({origin}), popup"
+        socket = "work-shell-" + pid
+        session = subprocess.check_output(
+            [ROOT / "persistent-shell.sh", "--session", origin], text=True
+        ).strip()
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+    base = ["tmux", "-L", socket, "-f", str(ROOT / "popup.conf")]
+
+    def tm(*parts):
+        return subprocess.check_output(base + list(parts), env=env, text=True).rstrip("\n")
+
+    # Serialize check-and-create across agents, including first use before any popup exists.
+    locks = Path.home() / ".cache" / "popup-service"
+    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = (locks / "services.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if subprocess.run(base + ["has-session", "-t", "=" + session], env=env,
+                      stderr=subprocess.DEVNULL).returncode:
+        if args.action == "list":
+            return
+        if args.action != "start":
+            sys.exit("No services in this window")
+        tm("new-session", "-d", "-s", session, "-c", os.getcwd(), "-x", "120", "-y", "36")
+
+    def services():
+        fmt = "#{pane_id} #{window_index} #{?#{@popup_finished},1,#{pane_dead}} #{@popup_service}"
+        result = {}
+        for row in tm("list-panes", "-s", "-t", "=" + session, "-F", fmt).splitlines():
+            fields = row.split()
+            if len(fields) == 4:
+                pane, index, dead, name = fields
+                result[name] = (pane, index, dead == "1")
+        return result
+
+    found = services()
+    if args.action == "list":
+        for name, (pane, index, dead) in found.items():
+            print(index, name, "exited" if dead else "running", pane)
+        return
+    target = found.get(args.name)
+    if args.action == "start":
+        if target and not target[2]:
+            sys.exit(f"{args.name} already running in {label} tab {target[1]}")
+        # Always detach a new tab. An exited service may now be a busy user shell.
+        command = shlex.join(["exec", "zsh", "-f", str(ROOT / "service.zsh"), args.name, *args.command])
+        pane, index = tm("new-window", "-dP", "-F", "#{pane_id} #{window_index}",
+                         "-t", session + ":", "-n", "svc-" + args.name,
+                         "-c", os.getcwd(), "-e", "PATH=" + os.environ["PATH"], command).split()
+        tm("set-option", "-p", "-t", pane, "@popup_service", args.name)
+        if target:
+            tm("set-option", "-pu", "-t", target[0], "@popup_service")
+        print(f"{args.name} launched in {label} tab {index} ({pane}). Check popup-service logs {args.name}")
+        return
+    if not target:
+        sys.exit("Unknown service in this window")
+    pane, index, dead = target
+    if args.action == "logs":
+        data = tm("capture-pane", "-p", "-J", "-S", "-25000", "-t", pane)
+        # Never expose commands typed after the service handed the tab to zsh.
+        marker = f"[popup-service] {args.name} exited ("
+        if marker in data:
+            data = data.split(marker, 1)[0].rstrip()
+        elif tm("display-message", "-pt", pane, "#{@popup_finished}") == "1":
+            sys.exit("Service log has scrolled out of history")
+        print("\n".join(data.splitlines()[-args.n:]))
+    elif dead:
+        print(f"{args.name} already exited")
+    else:
+        tm("if-shell", "-Ft", pane, "#{||:#{pane_dead},#{@popup_finished}}", "",
+           f"send-keys -t {pane} C-c")
+        for _ in range(30):
+            if tm("display-message", "-pt", pane, "#{||:#{pane_dead},#{@popup_finished}}") == "1":
+                print(f"{args.name} stopped")
+                return
+            time.sleep(0.1)
+        sys.exit("Still running after Ctrl+C. No forced termination.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)

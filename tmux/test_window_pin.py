@@ -43,6 +43,52 @@ class WindowPinTests(unittest.TestCase):
     def pin(self, window):
         return self.run_tmux('show-options', '-wqv', '-t', window, '@focus-pin').strip()
 
+    def test_attention_jump_and_mixed_window_views(self):
+        origin = self.run_tmux("display-message", "-p", "-t", self.first, "#{pane_id}").strip()
+        first = self.run_tmux("display-message", "-p", "-t", self.second, "#{pane_id}").strip()
+        def split():
+            return self.run_tmux("split-window", "-dhP", "-F", "#{pane_id}", "-t", self.second).strip()
+        second, third = split(), split()
+        def status(pid, value):
+            self.run_tmux("set-option", "-p", "-t", pid, "@agent-status", value)
+        status(origin, "waiting:1")
+        status(first, "waiting:30")
+        status(second, "waiting:20")
+        status(third, "errored:10")
+        def next_pane():
+            return self.entries("--scope", "next", "--pane", origin)[0][5]
+        self.assertEqual(next_pane(), second)
+        attention = self.entries("--scope", "attention", "--pane", origin)
+        self.assertEqual([r[5] for r in attention if r[0] == "P"], [second, first, third])
+        subprocess.run([str(ROOT / "fzf-goto.sh"), "--client", "test", "--session", "test",
+                        "--scope", "next", "--pane", origin, "--window-id", self.first], env=self.env, check=True)
+        self.assertEqual(self.run_tmux("display-message", "-p", "-t", "test:", "#{pane_id}").strip(), second)
+        status(first, "done:5")
+        status(second, "working:15")
+        self.assertEqual(next_pane(), third)
+        self.entries()
+        for view, target in [("completed", first), ("working", second)]:
+            result = subprocess.check_output([sys.executable, str(ROOT / "goto_search.py"),
+                "--state-dir", str(self.state), "--view", view], env=self.env, text=True)
+            self.assertEqual([line.split("\t")[5] for line in result.splitlines()], [target, target])
+        status(third, "")
+        self.assertEqual(next_pane(), first)
+        status(first, "")
+        self.assertEqual(self.entries("--scope", "next", "--pane", origin), [])
+
+    def test_project_matches_worktrees_and_excludes_unrelated_sibling(self):
+        repo, other = self.path / "repo", self.path / "linked"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "initial", "--allow-empty"], check=True)
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(other)], check=True)
+        def split(window, path):
+            return self.run_tmux("split-window", "-dhP", "-F", "#{pane_id}", "-t", window, "-c", str(path), "/bin/sleep", "60").strip()
+        origin = split(self.first, repo)
+        linked = split(self.second, other)
+        found = self.entries("--scope", "project", "--pane", origin)
+        self.assertEqual({row[5] for row in found}, {origin, linked})
+
     def test_pin_unpin_and_shared_window_identity(self):
         rows = self.entries('--toggle-pin', self.second)
         self.assertEqual(rows[0][4], self.second)

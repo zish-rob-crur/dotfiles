@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from codex_session_titles import refresh_codex_pane_titles
+from tmux_panes import is_restore_wrapper_title
 
 
 TAB = "\t"
@@ -276,6 +277,9 @@ def clean_title(title: str, command: str) -> str:
             title = title[len(prefix) :].strip()
             break
 
+    if is_restore_wrapper_title(title):
+        return ""
+
     command = normalize_command(command)
     generic_titles = SHELL_COMMANDS | {"vi", "vim", "nvim", command}
     if title.lower() in generic_titles:
@@ -285,7 +289,7 @@ def clean_title(title: str, command: str) -> str:
 
 
 def pane_main_text(pane: Pane) -> str:
-    if pane.icon == CODEX_ICON and pane.session_title:
+    if pane.icon in {CODEX_ICON, AGY_ICON} and pane.session_title:
         return pane.session_title
 
     title = clean_title(pane.title, pane.command)
@@ -314,10 +318,10 @@ def render_pane_labels(pane: Pane) -> tuple[str, str]:
     else:
         active = truncate(f"{icon} {main} · {basename}", active_limit)
 
-    if icon in {CODEX_ICON, CLAUDE_ICON}:
+    if icon in {CODEX_ICON, AGY_ICON, CLAUDE_ICON}:
         inactive_main = (
             pane.session_title
-            if icon == CODEX_ICON and pane.session_title
+            if icon in {CODEX_ICON, AGY_ICON} and pane.session_title
             else clean_title(pane.title, pane.command) or basename
         )
     else:
@@ -441,7 +445,7 @@ def collect_snapshot() -> tuple[
             "#{pane_height}",
             "#{pane_current_command}",
             "#{pane_title}",
-            "#{@codex-session-title}",
+            "#{?#{@codex-session-title},#{@codex-session-title},#{@agy-session-title}}",
             "#{pane_current_path}",
             "#{@pane-layout-signal}",
             "#{@pane-window-icon}",
