@@ -6,8 +6,14 @@ import sys
 import time
 
 TMUX = "/opt/homebrew/bin/tmux"
-GROUPS = {"main": ("main-1",), "extra": ("extra",), "side": ("side-top", "side-down")}
-MODES = {"laptop": ("main",), "office": ("main", "side"), "home": ("main", "side")}
+GROUPS = {"main": ("main-1",), "kite": ("kite",), "side": ("side-top", "side-down")}
+LEGACY_GROUPS = (("extra",),)
+STANDALONE = {"kite"}
+MODES = {
+    "laptop": ("main", "kite"),
+    "office": ("main", "kite", "side"),
+    "home": ("main", "kite", "side"),
+}
 
 
 def run(*args):
@@ -16,6 +22,31 @@ def run(*args):
 
 def ghost(script):
     return run("/usr/bin/osascript", "-e", 'tell application "Ghostty"\n' + script + "\nend tell")
+
+
+def font_size(mode, name):
+    if mode == "presentation":
+        return 20
+    if mode == "laptop" or name == "kite":
+        return 15
+    return 16
+
+
+def apply_fonts(mode, client=None):
+    # Match by tty, never by window focus. Leave unrelated personal tabs alone.
+    clients = run(TMUX, "list-clients", "-F", "#{client_tty}\t#{session_name}")
+    actions = []
+    for line in clients.splitlines():
+        tty, name = line.split("\t")
+        if client and client != tty:
+            continue
+        if not any(name in names for names in GROUPS.values()) or not tty.startswith("/dev/tty") or not tty[8:].isalnum():
+            continue
+        size = font_size(mode, name)
+        actions.append(f'if (tty of t) is "{tty}" then perform action "set_font_size:{size}" on t')
+    if actions:
+        ghost("repeat with w in windows\nrepeat with p in tabs of w\nrepeat with t in terminals of p\n"
+              + "\n".join(actions) + "\nend repeat\nend repeat\nend repeat")
 
 
 def inventory():
@@ -111,16 +142,27 @@ def ensure_sessions(desired):
     if "main" in sessions and "main-1" not in sessions:
         run(TMUX, "rename-session", "-t", "=main", "main-1")
         sessions = session_groups()
-    known = [name for names in GROUPS.values() for name in names]
+    known = [name for group, names in GROUPS.items() if group not in STANDALONE for name in names]
     existing = [name for name in known if name in sessions]
     if len(existing) > 1:
         group = sessions[existing[0]]
         if not group or any(sessions[name] != group for name in existing):
             raise RuntimeError("现有布局会话分属不同 tmux 组，无法自动选择共享窗口")
 
-    required = [name for role in desired for name in GROUPS[role]]
-    for name in required:
+    required = [(role, name) for role in desired for name in GROUPS[role]]
+    for role, name in required:
         if name in sessions:
+            continue
+        if role in STANDALONE:
+            cmd = [TMUX, "new-session", "-d", "-s", name, "-c", str(Path.home())]
+            try:
+                run(*cmd)
+            except subprocess.CalledProcessError as error:
+                if "duplicate session:" not in error.output:
+                    raise
+            sessions = session_groups()
+            if name not in sessions:
+                raise RuntimeError(f"无法创建独立会话 {name}")
             continue
         source = existing[0] if name == "main-1" and existing else "main-1"
         cmd = [TMUX, "new-session", "-d", "-s", name]
@@ -145,9 +187,7 @@ def side_stamp(wid, mode):
 
 
 def reconcile(mode):
-    desired = ("main", "side", "extra") if mode == "office-three" else MODES[mode]
-    if mode == "office-three":
-        mode = "office"
+    desired = MODES[mode]
     ensure_sessions(desired)
     current = inventory()
     keep = {}
@@ -175,10 +215,11 @@ def reconcile(mode):
         time.sleep(.15)
     else:
         raise RuntimeError("Ghostty 未能接回所需 tmux 会话")
+    managed_structures = tuple(structure(group) for group in GROUPS) + tuple((names,) for names in LEGACY_GROUPS)
     for wid, names in current.items():
         if wid in keep.values():
             continue
-        if names not in (structure(group) for group in GROUPS):
+        if names not in managed_structures:
             continue
         if any(run(TMUX, "show-options", "-A", "-v", "-t", "=" + n + ":", "destroy-unattached") not in ("", "off") for tab in names for n in tab):
             raise RuntimeError("tmux 设置会在断开时删除会话，已保留窗口")
@@ -188,11 +229,19 @@ def reconcile(mode):
                 raise RuntimeError("Ghostty 窗口仍未关闭，请检查关闭确认")
 
     prune_main_tabs(keep["main"])
+    run(TMUX, "set-option", "-g", "@screen-profile", mode)
+    apply_fonts(mode)
     return keep
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(reconcile(sys.argv[1])))
+        if sys.argv[1] in ("presentation", "normal"):
+            mode = sys.argv[1]
+            if mode == "normal":
+                mode = run(TMUX, "show-options", "-gqv", "@screen-profile") or "home"
+            apply_fonts(mode, sys.argv[2])
+        else:
+            print(json.dumps(reconcile(sys.argv[1])))
     except (subprocess.SubprocessError, RuntimeError) as error:
         sys.exit(str(getattr(error, "output", None) or error))

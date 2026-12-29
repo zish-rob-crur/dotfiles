@@ -1,4 +1,14 @@
 local M = {}
+local function targetFrame(spec)
+  if spec.screen then
+    local f = spec.screen:frame()
+    local x = math.floor(f.x + f.w * (spec.x or 0) + 0.5)
+    local right = math.floor(f.x + f.w * ((spec.x or 0) + (spec.w or 1)) + 0.5)
+    return {x = x, y = f.y, w = right - x, h = f.h}
+  end
+  return spec:frame()
+end
+
 local function layout(screens)
   local inside, dell, portrait
   local external = {}
@@ -12,15 +22,28 @@ local function layout(screens)
       if name == "T270LG" then portrait = screen end
     end
   end
-  if inside and #external == 0 then return "laptop", {main = inside} end
+  if inside and #external == 0 then
+    return "laptop", {main = inside, kite = inside}
+  end
   if #external == 2 and dell and portrait then
-    return "office", {main = dell, side = portrait, extra = inside}
+    if inside then
+      return "office", {main = dell, kite = inside, side = portrait}
+    end
+    return "office", {
+      main = {screen = dell, x = 0, w = 0.68},
+      kite = {screen = dell, x = 0.68, w = 0.32},
+      side = portrait,
+    }
   end
   if not inside and #external == 2 then
     table.sort(external, function(a, b) return a:fullFrame().y < b:fullFrame().y end)
     local top, bottom = external[1]:fullFrame(), external[2]:fullFrame()
     if top.y + top.h <= bottom.y + 1 then
-      return "home", {main = external[1], side = external[2]}
+      return "home", {
+        main = {screen = external[1], x = 0, w = 0.68},
+        kite = {screen = external[1], x = 0.68, w = 0.32},
+        side = external[2],
+      }
     end
   end
 end
@@ -33,43 +56,51 @@ function M.apply(request)
   local app = hs.application.get("com.mitchellh.ghostty")
   if not app then return nil, "Ghostty 尚未运行" end
   local script = hs.configdir .. "/ghostty_layout_windows.py"
-  local output, ok = hs.execute(string.format('/usr/bin/python3 "%s" %s', script, targets.extra and "office-three" or mode))
+  local output, ok = hs.execute(string.format('/usr/bin/python3 "%s" %s', script, mode))
   if not ok then return nil, output end
   local ids = hs.json.decode(output)
-  for key, screen in pairs(targets) do
-    local wid = ids[key]
-    local tab = 'selected tab of (first window whose id is "' .. wid .. '")'
-    local prefix = 'tell application "Ghostty" to '
-    local okRead, original = hs.osascript.applescript(prefix .. 'get name override of ' .. tab)
-    if not okRead then return nil, "无法读取 Ghostty 标签 " .. key end
-    local marker = "ghostty-layout-" .. wid
-    local function setTitle(title)
-      local escaped = title:gsub('\\', '\\\\'):gsub('"', '\\"')
-      return hs.osascript.applescript(prefix .. 'set name override of ' .. tab .. ' to "' .. escaped .. '"')
-    end
-    if not setTitle(marker) then return nil, "无法识别 Ghostty 窗口 " .. key end
-    local found
-    for attempt = 1, 10 do
-      for _, window in ipairs(app:allWindows()) do
-        if window:title() == marker then found = window; break end
+  local windows = {}
+  for _, key in ipairs({"side", "kite", "main"}) do
+    local screen = targets[key]
+    if screen then
+      local wid = ids[key]
+      local tab = 'selected tab of (first window whose id is "' .. wid .. '")'
+      local prefix = 'tell application "Ghostty" to '
+      local okRead, original = hs.osascript.applescript(prefix .. 'get name override of ' .. tab)
+      if not okRead then return nil, "无法读取 Ghostty 标签 " .. key end
+      local marker = "ghostty-layout-" .. wid
+      local function setTitle(title)
+        local escaped = title:gsub('\\', '\\\\'):gsub('"', '\\"')
+        return hs.osascript.applescript(prefix .. 'set name override of ' .. tab .. ' to "' .. escaped .. '"')
       end
-      if found then break end
-      hs.timer.usleep(20000)
+      if not setTitle(marker) then return nil, "无法识别 Ghostty 窗口 " .. key end
+      local found
+      for attempt = 1, 10 do
+        for _, window in ipairs(app:allWindows()) do
+          if window:title() == marker then found = window; break end
+        end
+        if found then break end
+        hs.timer.usleep(20000)
+      end
+      if not setTitle(type(original) == "string" and original or "") then
+        return nil, "无法还原 Ghostty 标签 " .. key
+      end
+      if not found then return nil, "找不到 Ghostty 窗口 " .. key end
+      if found:isMinimized() then found:unminimize() end
+      local target = targetFrame(screen)
+      for attempt = 1, 3 do
+        found:setFrame(target, 0)
+        local frame = found:frame()
+        if math.abs(frame.x-target.x) <= 2 and math.abs(frame.y-target.y) <= 2
+            and math.abs(frame.w-target.w) <= 2 and math.abs(frame.h-target.h) <= 2 then break end
+        if attempt == 3 then return nil, "窗口尺寸尚未就绪 " .. key end
+        hs.timer.usleep(100000)
+      end
+      windows[key] = found
     end
-    if not setTitle(type(original) == "string" and original or "") then
-      return nil, "无法还原 Ghostty 标签 " .. key
-    end
-    if not found then return nil, "找不到 Ghostty 窗口 " .. key end
-    if found:isMinimized() then found:unminimize() end
-    local target = screen:frame()
-    for attempt = 1, 3 do
-      found:setFrame(target, 0)
-      local frame = found:frame()
-      if math.abs(frame.x-target.x) <= 2 and math.abs(frame.y-target.y) <= 2
-          and math.abs(frame.w-target.w) <= 2 and math.abs(frame.h-target.h) <= 2 then break end
-      if attempt == 3 then return nil, "窗口尺寸尚未就绪 " .. key end
-      hs.timer.usleep(100000)
-    end
+  end
+  if mode == "laptop" and windows.main then
+    windows.main:raise()
   end
   return mode
 end

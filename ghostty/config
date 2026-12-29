@@ -27,8 +27,8 @@ cursor-style = "block"
 # 如果你希望 prompt 也保持 block，可改成 no-cursor：
 # shell-integration-features = no-cursor,sudo,title,ssh-env,ssh-terminfo
 
-mouse-hide-while-typing = true
-mouse-scroll-multiplier = 3
+mouse-hide-while-typing = false
+mouse-scroll-multiplier = precision:1,discrete:3
 
 # Use left Option as terminal Alt/Meta so Neovim <M-...> mappings work.
 # Keep right Option available for macOS Unicode input.

@@ -3,7 +3,7 @@
 # @raycast.title Open Scratchpad
 # @raycast.mode silent
 # @raycast.icon ✏️
-# @raycast.packageName Task Board
+# @raycast.packageName Scratchpad
 # @raycast.description Open today's ~/scratchpad/YYYY-MM-DD.md in Neovide, or focus it if already open (same as ⌘⇧M)
 
 if pgrep -xq Hammerspoon; then
